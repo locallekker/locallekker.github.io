@@ -143,6 +143,9 @@ export async function runSubscriptionBilling(
   if (!await store.claim(cycle.id, request.automatic === true)) {
     const current = await store.find(cycle.reference, request.userId)
     if (!current) throw new Error("Billing obligation disappeared")
+    if (current.state === "ready") {
+      throw new Error("Billing submission blocked; membership and promotion require review")
+    }
     return await reconcileBilling(store, provider, current)
   }
   const metadata = {

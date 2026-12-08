@@ -9,7 +9,7 @@ import 'paystack_service.dart';
 class AdminService {
   final supabase = Supabase.instance.client;
   final _logger = Logger();
-  
+
   String get _deleteAuthFunctionUrl {
     final baseUrl = dotenv.env['SUPABASE_URL'] ?? '';
     return '$baseUrl/functions/v1/delete-auth-user';
@@ -22,31 +22,31 @@ class AdminService {
       throw Exception('No authenticated admin token available');
     }
 
-    final resp = await http.post(
-      Uri.parse(_deleteAuthFunctionUrl),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode({'user_id': userId}),
-    ).timeout(
-      const Duration(seconds: 20),
-      onTimeout: () => http.Response('{"error":"Request timed out"}', 504),
-    );
+    final resp = await http
+        .post(
+          Uri.parse(_deleteAuthFunctionUrl),
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({'user_id': userId}),
+        )
+        .timeout(
+          const Duration(seconds: 20),
+          onTimeout: () => http.Response('{"error":"Request timed out"}', 504),
+        );
 
     if (resp.statusCode != 200) {
       _logger.e('Auth delete function failed: ${resp.statusCode} ${resp.body}');
-      throw Exception(
-        'Failed to delete auth user: ${resp.statusCode}',
-      );
+      throw Exception('Failed to delete auth user: ${resp.statusCode}');
     }
   }
 
-  /// Retry deleting the auth user only (for when data was already deleted 
+  /// Retry deleting the auth user only (for when data was already deleted
   /// but auth deletion failed due to timeout). Safe to call multiple times.
   Future<void> retryDeleteAuthUser(String memberId) async {
     _logger.i('Retrying auth user deletion for: $memberId');
-    
+
     for (int attempt = 1; attempt <= 3; attempt++) {
       try {
         await _deleteAuthUserViaFunction(memberId);
@@ -239,7 +239,9 @@ class AdminService {
       try {
         final dealsRes = await supabase
             .from('deal_authorizations')
-            .select('amount, bill_data, status, trusted_partner_id, businesses!inner(name, category)')
+            .select(
+              'amount, bill_data, status, trusted_partner_id, businesses!inner(name, category)',
+            )
             .eq('status', 'approved');
 
         for (final d in (dealsRes as List)) {
@@ -255,14 +257,20 @@ class AdminService {
 
           // Aggregate by business category
           final biz = d['businesses'];
-          final category = (biz is Map ? biz['category'] : null)?.toString() ?? 'Uncategorised';
-          final bizName = (biz is Map ? biz['name'] : null)?.toString() ?? 'Unknown';
+          final category =
+              (biz is Map ? biz['category'] : null)?.toString() ??
+              'Uncategorised';
+          final bizName =
+              (biz is Map ? biz['name'] : null)?.toString() ?? 'Unknown';
 
           // Build category summary
-          final existing = categorySummary.indexWhere((c) => c['category'] == category);
+          final existing = categorySummary.indexWhere(
+            (c) => c['category'] == category,
+          );
           if (existing >= 0) {
             categorySummary[existing]['total_amount'] =
-                (categorySummary[existing]['total_amount'] as double) + dealAmount;
+                (categorySummary[existing]['total_amount'] as double) +
+                dealAmount;
             categorySummary[existing]['total_count'] =
                 (categorySummary[existing]['total_count'] as int) + 1;
           } else {
@@ -282,7 +290,9 @@ class AdminService {
           });
         }
       } catch (e) {
-        _logger.w('Could not fetch deal authorizations for in-store revenue: $e');
+        _logger.w(
+          'Could not fetch deal authorizations for in-store revenue: $e',
+        );
       }
 
       return {
@@ -323,7 +333,7 @@ class AdminService {
 
       // Step 2: Delete all member data from database tables via RPC
       // This hard-deletes from: profiles, subscriptions, user_qr_codes,
-      // payments, notifications, memberships, member_receipts, 
+      // payments, notifications, memberships, member_receipts,
       // deal_authorizations, processed_bills, members_card_details,
       // chat_messages, chat_read_receipts, subscription_renewals
       Map<String, dynamic>? rpcResult;
@@ -339,7 +349,7 @@ class AdminService {
       } catch (rpcError) {
         _logger.w('RPC admin_delete_member_data failed: $rpcError');
         _logger.i('Falling back to manual table cleanup...');
-        
+
         // Fallback: manually delete from tables if RPC fails
         await _manualDeleteMemberData(memberId);
         rpcResult = {'success': true, 'method': 'manual_fallback'};
@@ -362,10 +372,7 @@ class AdminService {
             '${remaining['is_deactivated']}); forcing hard delete.',
           );
           await supabase.from('profiles').delete().eq('id', memberId);
-          rpcResult = {
-            ...?rpcResult,
-            'profile_force_deleted': true,
-          };
+          rpcResult = {...?rpcResult, 'profile_force_deleted': true};
         }
       } catch (e) {
         _logger.w('Profile hard-delete safety net failed: $e');
@@ -435,7 +442,7 @@ class AdminService {
   /// Fallback manual deletion when RPC function is unavailable or fails
   Future<void> _manualDeleteMemberData(String memberId) async {
     _logger.i('Manual cleanup of member data for: $memberId');
-    
+
     // Delete in order to respect foreign key constraints
     final tablesToDelete = [
       {'table': 'member_receipts', 'column': 'member_id'},
@@ -621,11 +628,6 @@ class AdminService {
           .select('paystack_subscription_code, status')
           .eq('user_id', memberId)
           .order('created_at', ascending: false);
-        final hasStoredProviderSubscription = subscriptionData.any(
-        (row) =>
-          (row['paystack_subscription_code'] as String?)?.trim().isNotEmpty ==
-          true,
-        );
 
       // Attempt to cancel Paystack subscription to stop future charges
       final cancelled = await _cancelPaystackSubscriptionIfExists(memberId);
@@ -663,6 +665,16 @@ class AdminService {
       // Delete all QR codes for the member (avoids unique constraint violation)
       await supabase.from('user_qr_codes').delete().eq('user_id', memberId);
 
+      final cancellationRequest = await supabase
+          .from('provider_cancellation_requests')
+          .select('state')
+          .eq('member_id', memberId)
+          .maybeSingle();
+      final cancellationPending = cancellationRequest?['state'] != 'complete';
+      if (cancellationPending) {
+        _logger.w('Provider cancellation verification pending for $memberId');
+      }
+
       _logger.i('Member deactivated successfully');
 
       return {
@@ -671,8 +683,7 @@ class AdminService {
         'reason': reason,
         'deactivated_at': DateTime.now().toIso8601String(),
         'provider_subscription_cancelled': cancelled,
-        'provider_cancellation_pending':
-          hasStoredProviderSubscription && !cancelled,
+        'provider_cancellation_pending': cancellationPending,
       };
     } catch (e) {
       _logger.e('Failed to deactivate member: $e');

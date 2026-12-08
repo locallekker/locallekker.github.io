@@ -120,9 +120,7 @@ class _CategoryEntryBannerState extends State<CategoryEntryBanner>
             borderRadius: BorderRadius.circular(radius),
             boxShadow: [
               BoxShadow(
-                color: widget.shadowColor.withValues(
-                  alpha: 0.28 + (0.16 * t),
-                ),
+                color: widget.shadowColor.withValues(alpha: 0.28 + (0.16 * t)),
                 blurRadius: (widget.compact ? 18 : 30) + (16 * t),
                 spreadRadius: -2 + (3 * t),
                 offset: Offset(0, widget.compact ? 8 : 14),
@@ -220,58 +218,120 @@ class _CategoryEntryBannerState extends State<CategoryEntryBanner>
   }
 
   Widget _buildCompactBody() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          _buildIconCircle(40, 24),
-          const SizedBox(height: 8),
-          Text(
-            widget.title,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: _titleStyle(13),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            widget.subtitle,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10,
-              height: 1.1,
-              fontWeight: FontWeight.w600,
-              color: Colors.white.withValues(alpha: 0.94),
-              shadows: const [
-                Shadow(color: Color(0x55000000), blurRadius: 3),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxHeight <
+            compactHeight * MediaQuery.textScalerOf(context).scale(1)) {
+          final horizontal =
+              constraints.maxHeight <
+              80 * MediaQuery.textScalerOf(context).scale(1);
+          final icon = Badge(
+            isLabelVisible: _hasNewDeals,
+            label: Text('${widget.newDealCount}'),
+            child: constraints.maxHeight >= 100
+                ? _buildIconCircle(32, 20)
+                : _buildIconCircle(24, 16),
+          );
+          final label = Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: horizontal
+                ? CrossAxisAlignment.start
+                : CrossAxisAlignment.center,
+            children: [
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _titleStyle(constraints.maxHeight >= 100 ? 12.5 : 11.5),
+              ),
+              const SizedBox(height: 2),
+              for (final count in [
+                '${widget.partnerCount} ${widget.partnerCount == 1 ? 'partner' : 'partners'}',
+                '${widget.dealCount} ${widget.dealCount == 1 ? 'deal' : 'deals'}',
+              ])
+                Text(
+                  count,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 10,
+                    height: 1.1,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
+          );
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            child: horizontal
+                ? Row(
+                    children: [
+                      icon,
+                      const SizedBox(width: 8),
+                      Expanded(child: label),
+                    ],
+                  )
+                : Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [icon, const SizedBox(height: 4), label],
+                  ),
+          );
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _buildIconCircle(40, 24),
+              const SizedBox(height: 8),
+              Text(
+                widget.title,
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: _titleStyle(13),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                widget.subtitle,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  height: 1.1,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white.withValues(alpha: 0.94),
+                  shadows: const [
+                    Shadow(color: Color(0x55000000), blurRadius: 3),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                _compactCountsLabel(),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white.withValues(alpha: 0.95),
+                  shadows: const [
+                    Shadow(color: Color(0x55000000), blurRadius: 3),
+                  ],
+                ),
+              ),
+              if (_hasNewDeals) ...[
+                const SizedBox(height: 5),
+                _buildCompactNewDot(),
               ],
-            ),
+            ],
           ),
-          const SizedBox(height: 3),
-          Text(
-            _compactCountsLabel(),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              color: Colors.white.withValues(alpha: 0.95),
-              shadows: const [
-                Shadow(color: Color(0x55000000), blurRadius: 3),
-              ],
-            ),
-          ),
-          if (_hasNewDeals) ...[
-            const SizedBox(height: 5),
-            _buildCompactNewDot(),
-          ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -320,9 +380,11 @@ class _CategoryEntryBannerState extends State<CategoryEntryBanner>
   );
 
   String _compactCountsLabel() {
-    final partners = '${widget.partnerCount} partner'
+    final partners =
+        '${widget.partnerCount} partner'
         '${widget.partnerCount == 1 ? '' : 's'}';
-    final deals = '${widget.dealCount} deal'
+    final deals =
+        '${widget.dealCount} deal'
         '${widget.dealCount == 1 ? '' : 's'}';
     return '$partners · $deals';
   }

@@ -1,4 +1,4 @@
-import 'dart:math' as math;
+﻿import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'dart:io' show Platform;
@@ -784,13 +784,13 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
                       const SizedBox(height: 12),
                     ],
 
-                    // Quick actions — 3-tile row (matches member home)
+                    // Quick actions â€” 3-tile row (matches member home)
                     _buildTpSectionHeader('Quick actions'),
                     const SizedBox(height: 8),
                     _buildTpMemberQuickActionsRow(),
                     const SizedBox(height: 20),
 
-                    // Today stats — Partners nearby / Active deals
+                    // Today stats â€” Partners nearby / Active deals
                     _buildTpSectionHeader('Today'),
                     const SizedBox(height: 8),
                     _buildTpMemberTodayStats(),
@@ -1475,7 +1475,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
     );
   }
 
-  // Promotions, today stats, and pending payments — surfaced between the
+  // Promotions, today stats, and pending payments â€” surfaced between the
   // savings section and the quick actions in every layout.
   List<Widget> _tpMemberExtraSections() {
     final List<Widget> sections = [];
@@ -1508,7 +1508,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
       children: [
         Expanded(
           child: _buildTpMemberStatCard(
-            value: _memberCountsLoading ? '—' : '$_memberTrustedPartnersCount',
+            value: _memberCountsLoading ? 'â€”' : '$_memberTrustedPartnersCount',
             label: 'Partners nearby',
             barColor: const Color(0xFF2563EB),
           ),
@@ -1516,7 +1516,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
         const SizedBox(width: 10),
         Expanded(
           child: _buildTpMemberStatCard(
-            value: _memberCountsLoading ? '—' : '$_memberAvailableDealsCount',
+            value: _memberCountsLoading ? 'â€”' : '$_memberAvailableDealsCount',
             label: 'Active deals',
             barColor: const Color(0xFFF59E0B),
           ),
@@ -1745,7 +1745,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
     );
   }
 
-  // ── Android portrait: single scrolling column ──
+  // â”€â”€ Android portrait: single scrolling column â”€â”€
   // ignore: unused_element
   Widget _buildTpMemberPortraitLayout() {
     final List<Widget> tiles = _tpMemberActionTiles();
@@ -1772,7 +1772,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
     );
   }
 
-  // ── Android landscape: membership card beside savings + actions ──
+  // â”€â”€ Android landscape: membership card beside savings + actions â”€â”€
   // ignore: unused_element
   Widget _buildTpMemberLandscapeLayout(BoxConstraints constraints) {
     final List<Widget> tiles = _tpMemberActionTiles();
@@ -1817,7 +1817,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
     );
   }
 
-  // ── Web / desktop: centered, two-column with action grid ──
+  // â”€â”€ Web / desktop: centered, two-column with action grid â”€â”€
   // ignore: unused_element
   Widget _buildTpMemberDesktopLayout(BoxConstraints constraints) {
     final List<Widget> tiles = _tpMemberActionTiles();
@@ -5451,7 +5451,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
           bottom: 16, right: 16,
           child: _buildCornerBracket(bottomRight: true),
         ),
-        // Close button — lets the TP exit the scanner without a successful scan.
+        // Close button â€” lets the TP exit the scanner without a successful scan.
         Positioned(
           top: 8,
           right: 8,
@@ -5805,7 +5805,7 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
             'Member verification did not start a redemption session.',
           );
         }
-        _showMemberDetailsPopup(
+        await _openRedemptionFlow(
           businessId: businessId,
           redemptionSessionId: redemptionSessionId,
           member: member,
@@ -5824,45 +5824,25 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
     }
   }
 
-  /// Shows member details returned by the server-side QR verification.
-  void _showMemberDetailsPopup({
+  /// Opens the combined member verification + deal selection screen.
+  Future<void> _openRedemptionFlow({
     required String businessId,
     required String redemptionSessionId,
     required Map<String, dynamic> member,
-  }) {
-    showGeneralDialog(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: '',
-      barrierColor: Colors.black54,
-      transitionDuration: const Duration(milliseconds: 250),
-      pageBuilder: (dialogContext, animation, secondaryAnimation) {
-        return _MemberDetailsSheet(
+  }) async {
+    final result = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => PartnerQrRedemptionPage(
+          businessId: businessId,
+          redemptionSessionId: redemptionSessionId,
           member: member,
-          onContinue: () {
-            Navigator.of(dialogContext).pop();
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => PartnerQrRedemptionPage(
-                  businessId: businessId,
-                  redemptionSessionId: redemptionSessionId,
-                  member: member,
-                ),
-              ),
-            );
-          },
-        );
-      },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        return SlideTransition(
-          position: Tween<Offset>(
-            begin: const Offset(0, 1),
-            end: Offset.zero,
-          ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOut)),
-          child: child,
-        );
-      },
+        ),
+      ),
     );
+    if (!mounted) return;
+    if (result == kScanAnotherQrResult && !_isScannerOpen) {
+      await _openScanner();
+    }
   }
 
   void _showErrorDialog(String message) {
@@ -5902,340 +5882,6 @@ class _TrustedPartnerHomePageState extends State<TrustedPartnerHomePage>
         context,
       ).showSnackBar(SnackBar(content: Text('Sign out failed: $e')));
     }
-  }
-}
-
-/// Bottom-sheet style widget for server-verified member details.
-class _MemberDetailsSheet extends StatefulWidget {
-  final Map<String, dynamic> member;
-  final VoidCallback onContinue;
-
-  const _MemberDetailsSheet({
-    required this.member,
-    required this.onContinue,
-  });
-
-  @override
-  State<_MemberDetailsSheet> createState() => _MemberDetailsSheetState();
-}
-
-class _MemberDetailsSheetState extends State<_MemberDetailsSheet> {
-  final Logger _logger = Logger();
-  bool _isLoading = true;
-  String? _error;
-
-  // Profile data
-  String _name = '';
-  String _surname = '';
-  String _memberId = '';
-  String _subscriptionStatus = 'unknown';
-  String? _memberSince;
-  String? _profilePhotoUrl;
-  bool _membershipActive = false;
-
-  // QR validity
-  bool _qrIsActive = false;
-  String? _qrExpiresAt;
-  bool _qrIsExpired = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _fetchMemberDetails();
-  }
-
-  void _fetchMemberDetails() {
-    try {
-      _name = widget.member['name']?.toString() ?? '';
-      _surname = widget.member['surname']?.toString() ?? '';
-      _memberId = widget.member['member_id']?.toString() ?? '';
-      _profilePhotoUrl = widget.member['profile_photo_url']?.toString();
-      _membershipActive = widget.member['membership_active'] == true;
-      _subscriptionStatus = _membershipActive ? 'active' : 'inactive';
-      final createdAt = widget.member['member_since']?.toString();
-      if (createdAt != null) {
-        try {
-          final dt = DateTime.parse(createdAt);
-          _memberSince = '${dt.day}/${dt.month}/${dt.year}';
-        } catch (_) {}
-      }
-
-      _qrIsActive = true;
-      _qrExpiresAt = widget.member['redemption_expires_at']?.toString();
-      if (_qrExpiresAt != null) {
-        try {
-          final expiryDate = DateTime.parse(_qrExpiresAt!);
-          _qrIsExpired = expiryDate.isBefore(DateTime.now());
-          final daysLeft = expiryDate.difference(DateTime.now()).inDays;
-          _qrExpiresAt = daysLeft > 0 ? '$daysLeft days' : 'Expired';
-        } catch (_) {}
-      }
-    } catch (e) {
-      _error = 'Could not display the verified member details.';
-      _logger.e('Error displaying verified member details: $e');
-    }
-    if (!mounted) return;
-    setState(() => _isLoading = false);
-  }
-
-  bool get _isMemberActive =>
-      _membershipActive && _qrIsActive && !_qrIsExpired;
-
-  @override
-  Widget build(BuildContext context) {
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: Material(
-        color: Colors.transparent,
-        child: Container(
-          width: double.infinity,
-          margin: const EdgeInsets.all(16),
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 20,
-                offset: const Offset(0, -4),
-              ),
-            ],
-          ),
-          child: _isLoading ? _buildLoading() : _buildContent(),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildLoading() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: const [
-        SizedBox(height: 20),
-        CircularProgressIndicator(),
-        SizedBox(height: 16),
-        Text('Verifying member...', style: TextStyle(fontSize: 16, color: Colors.grey)),
-        SizedBox(height: 20),
-      ],
-    );
-  }
-
-  Widget _buildContent() {
-    final statusColor = _isMemberActive ? kBrandGreen : Colors.red;
-    final statusIcon = _isMemberActive ? Icons.verified : Icons.cancel;
-    final statusText = _isMemberActive ? 'Active Member' : 'Inactive / Expired';
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        // Drag handle
-        Container(
-          width: 40,
-          height: 4,
-          margin: const EdgeInsets.only(bottom: 16),
-          decoration: BoxDecoration(
-            color: Colors.grey.shade300,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-
-        // Status badge
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-          decoration: BoxDecoration(
-            color: statusColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(30),
-            border: Border.all(color: statusColor.withValues(alpha: 0.3)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(statusIcon, color: statusColor, size: 24),
-              const SizedBox(width: 8),
-              Text(
-                statusText,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                  color: statusColor,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // Member avatar and name
-        CircleAvatar(
-          radius: 36,
-          backgroundColor: statusColor.withValues(alpha: 0.15),
-          backgroundImage: _profilePhotoUrl?.isNotEmpty == true
-              ? NetworkImage(_profilePhotoUrl!)
-              : null,
-          child: _profilePhotoUrl?.isNotEmpty == true
-              ? null
-              : Text(
-                  '${_name.isNotEmpty ? _name[0].toUpperCase() : '?'}${_surname.isNotEmpty ? _surname[0].toUpperCase() : '?'}',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
-                    color: statusColor,
-                  ),
-                ),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          '$_name $_surname',
-          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-          textAlign: TextAlign.center,
-        ),
-
-        const SizedBox(height: 20),
-
-        // Details grid
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.grey.shade50,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            children: [
-              _detailRow(
-                Icons.badge_outlined,
-                'Member ID',
-                _memberId.isEmpty ? 'Verified' : _memberId,
-                kBrandBlue,
-              ),
-              const Divider(height: 20),
-              _detailRow(
-                Icons.credit_card,
-                'Subscription',
-                _subscriptionStatus == 'unknown' ? 'Not verified' : _subscriptionStatus.capitalize(),
-                _subscriptionStatus == 'active' ? kBrandGreen : kBrandYellow,
-              ),
-              const Divider(height: 20),
-              _detailRow(
-                Icons.qr_code,
-                'QR Code',
-                _qrIsActive && !_qrIsExpired ? 'Valid' : 'Invalid / Expired',
-                _qrIsActive && !_qrIsExpired ? kBrandGreen : Colors.red,
-              ),
-              if (_qrExpiresAt != null && _qrIsActive && !_qrIsExpired) ...[
-                const Divider(height: 20),
-                _detailRow(
-                  Icons.timer_outlined,
-                  'Checkout valid for',
-                  _qrExpiresAt!,
-                  kBrandBlue,
-                ),
-              ],
-              if (_memberSince != null) ...[
-                const Divider(height: 20),
-                _detailRow(
-                  Icons.calendar_today,
-                  'Member since',
-                  _memberSince!,
-                  Colors.grey.shade700,
-                ),
-              ],
-            ],
-          ),
-        ),
-
-        if (_error != null) ...[
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: kBrandYellow.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: kBrandYellow.withValues(alpha: 0.5)),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.info_outline, color: kBrandBlue, size: 20),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _error!,
-                    style: TextStyle(fontSize: 13, color: kBrandBlue),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-
-        const SizedBox(height: 24),
-
-        if (_isMemberActive) ...[
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: widget.onContinue,
-              icon: const Icon(Icons.point_of_sale),
-              label: const Text('Continue to deal redemption'),
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                backgroundColor: kBrandGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-
-        SizedBox(
-          width: double.infinity,
-          child: ElevatedButton(
-            onPressed: () => Navigator.of(context).pop(),
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              backgroundColor: statusColor,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            child: const Text('Done', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _detailRow(IconData icon, String label, String value, Color valueColor) {
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: Colors.grey.shade500),
-        const SizedBox(width: 12),
-        Text(
-          label,
-          style: TextStyle(fontSize: 14, color: Colors.grey.shade600),
-        ),
-        const Spacer(),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: valueColor.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Text(
-            value,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: valueColor,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 }
 
@@ -6283,13 +5929,4 @@ class _CornerBracketPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-
-/// Extension to capitalize first letter
-extension _StringCapitalize on String {
-  String capitalize() {
-    if (isEmpty) return this;
-    return '${this[0].toUpperCase()}${substring(1)}';
-  }
 }

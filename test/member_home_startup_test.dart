@@ -28,6 +28,7 @@ void main() {
     kLocalEatsCategory,
     kLocallyActiveCategory,
   ];
+  const memberId = 'c0000000-0000-0000-0000-000000000001';
   final partner = {
     'id': 'b0000000-0000-0000-0000-000000000001',
     'owner_member_id': 'a0000000-0000-0000-0000-000000000001',
@@ -47,7 +48,9 @@ void main() {
       for (var index = 0; index < categories.length; index++)
         {
           'id': 'startup-deal-${owner['id']}-$index',
-          'name': 'Startup deal $index',
+          'name': 'Startup deal $index with a longer promotional offer',
+          'item_price': 200,
+          'percentage': 25,
           'business_id': owner['id'],
           'trusted_partner_id': owner['owner_member_id'],
           'deal_category': categories[index],
@@ -78,9 +81,48 @@ void main() {
           }
         }
         Object body = <Object>[];
-        if (request.url.path.endsWith('/trusted_partner_discounts')) {
+        if (request.url.path == '/auth/v1/token') {
+          final payload = base64Url
+              .encode(
+                utf8.encode(
+                  jsonEncode({
+                    'sub': memberId,
+                    'exp':
+                        DateTime.now()
+                            .add(const Duration(hours: 1))
+                            .millisecondsSinceEpoch ~/
+                        1000,
+                  }),
+                ),
+              )
+              .replaceAll('=', '');
+          body = {
+            'access_token': 'eyJhbGciOiJIUzI1NiJ9.$payload.fixture',
+            'refresh_token': 'fixture-refresh',
+            'token_type': 'bearer',
+            'expires_in': 3600,
+            'user': {
+              'id': memberId,
+              'aud': 'authenticated',
+              'role': 'authenticated',
+              'email': 'member@example.test',
+              'app_metadata': <String, dynamic>{},
+              'user_metadata': {'name': 'Fixture', 'surname': 'Member'},
+              'created_at': '2026-01-01T00:00:00Z',
+            },
+          };
+        } else if (request.url.path.endsWith('/profiles')) {
+          body = {
+            'name': 'Fixture',
+            'surname': 'Member',
+            'city': 'Johannesburg',
+            'province': 'Gauteng',
+            'is_tp_member': false,
+          };
+        } else if (request.url.path.endsWith('/trusted_partner_discounts')) {
           body = emptyCategories && isCategoryQuery ? <Object>[] : deals;
-        } else if (request.url.path.endsWith('/guest_business_catalogue')) {
+        } else if (request.url.path.endsWith('/guest_business_catalogue') ||
+            request.url.path.endsWith('/businesses')) {
           if (select.contains('address')) await countsGate?.future;
           body = [partner, otherCityPartner];
         }
@@ -111,8 +153,12 @@ void main() {
     GuestAnalyticsService().resetSessionForTesting();
   });
 
-  Future<void> openHome(WidgetTester tester, {double width = 400}) async {
-    tester.view.physicalSize = Size(width, 900);
+  Future<void> openHome(
+    WidgetTester tester, {
+    double width = 400,
+    double height = 900,
+  }) async {
+    tester.view.physicalSize = Size(width, height);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -122,7 +168,7 @@ void main() {
 
   void expectCompleteHome() {
     expect(find.byType(LoadingScreen), findsNothing);
-    expect(find.byType(CategoryEntryBanner), findsNWidgets(5));
+    expect(find.byType(CategoryEntryBanner), findsNWidgets(6));
     for (final category in categories) {
       expect(find.text(category), findsOneWidget);
     }
@@ -133,7 +179,10 @@ void main() {
         .whereType<CategoryEntryBanner>();
     for (final banner in banners) {
       // Partners counts the whole catalogue; categories use the saved city.
-      expect(banner.partnerCount, banner.title == 'Partners' ? 2 : 1);
+      expect(
+        banner.partnerCount,
+        banner.title == 'Partners' || banner.title == 'Find Deals' ? 2 : 1,
+      );
       expect(banner.dealCount, greaterThan(0));
     }
   }
@@ -222,7 +271,7 @@ void main() {
     countsGate!.complete();
     await tester.pump();
     await tester.pump();
-    expect(find.byType(CategoryEntryBanner), findsNWidgets(5));
+    expect(find.byType(CategoryEntryBanner), findsNWidgets(6));
     expect(find.byType(LoadingScreen), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 300));
     final homeFade = find.ancestor(
@@ -299,7 +348,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('successful empty categories reveal only Partners', (
+  testWidgets('successful empty categories reveal Partners and Find Deals', (
     tester,
   ) async {
     emptyCategories = true;
@@ -307,11 +356,104 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(LoadingScreen), findsNothing);
-    expect(find.byType(CategoryEntryBanner), findsOneWidget);
+    expect(find.byType(CategoryEntryBanner), findsNWidgets(2));
     expect(find.text('Partners'), findsOneWidget);
     expect(find.text('Try again'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  void expectTwoColumnFullHeightHome(WidgetTester tester) {
+    final firstRow = tester.getTopLeft(find.text('Find Deals')).dy;
+    expect(tester.getTopLeft(find.text('Partners')).dy, closeTo(firstRow, 0.1));
+    final secondRow = tester.getTopLeft(find.text(kFreshLocalCategory)).dy;
+    expect(secondRow, greaterThan(firstRow));
+    expect(
+      tester.getTopLeft(find.text(kLocalSipsCategory)).dy,
+      closeTo(secondRow, 0.1),
+    );
+    final thirdRow = tester.getTopLeft(find.text(kLocalEatsCategory)).dy;
+    expect(thirdRow, greaterThan(secondRow));
+    expect(
+      tester.getTopLeft(find.text(kLocallyActiveCategory)).dy,
+      closeTo(thirdRow, 0.1),
+    );
+    final area = find
+        .ancestor(
+          of: find.text('Johannesburg'),
+          matching: find.byType(GestureDetector),
+        )
+        .first;
+    expect(
+      tester.getBottomLeft(area).dy,
+      closeTo(
+        tester.getBottomLeft(find.byType(SingleChildScrollView).first).dy - 6,
+        0.1,
+      ),
+    );
+  }
+
+  for (final size in [const Size(320, 640), const Size(390, 844)]) {
+    testWidgets('all home shortcuts fit without scrolling at $size', (
+      tester,
+    ) async {
+      await openHome(tester, width: size.width, height: size.height);
+      await tester.pumpAndSettle();
+      expectCompleteHome();
+
+      final homeScroll = tester.widget<SingleChildScrollView>(
+        find.byType(SingleChildScrollView).first,
+      );
+      expect(homeScroll.controller!.position.maxScrollExtent, 0);
+      expectTwoColumnFullHeightHome(tester);
+      for (final label in [...categories, 'Partners', 'Find Deals']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      expect(find.text('Johannesburg').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+    });
+
+    testWidgets('member dashboard fits without scrolling at $size', (
+      tester,
+    ) async {
+      await Supabase.instance.client.auth.signInWithPassword(
+        email: 'member@example.test',
+        password: 'fixture',
+      );
+      await openHome(tester, width: size.width, height: size.height);
+      await tester.pumpAndSettle();
+      expectCompleteHome();
+      final homeScroll = tester.widget<SingleChildScrollView>(
+        find.byType(SingleChildScrollView).first,
+      );
+      expect(homeScroll.controller!.position.maxScrollExtent, 0);
+      expectTwoColumnFullHeightHome(tester);
+      expect(find.byTooltip('Your QR Code').hitTestable(), findsOneWidget);
+      expect(
+        find.byTooltip('Messages & Support').hitTestable(),
+        findsOneWidget,
+      );
+      for (final label in [
+        ...categories,
+        'Partners',
+        'Find Deals',
+        'Saved',
+        'Tips',
+        'In-App',
+        'POS',
+      ]) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      expect(find.text('Johannesburg').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+      await tester.runAsync(
+        () => Supabase.instance.client.auth.signOut(scope: SignOutScope.local),
+      );
+    });
+  }
 
   testWidgets('leaving during startup does not update the disposed page', (
     tester,

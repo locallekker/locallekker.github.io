@@ -2,6 +2,94 @@
 
 A new Flutter project.
 
+## Offline sales-rep database tests
+
+On Windows with Docker Desktop running, execute:
+
+```powershell
+.\supabase\tests\run_referral_tests.ps1
+```
+
+The runner uses locally cached Supabase PostgreSQL and Auth images. It creates
+the labelled container `local-lekker-referral-tests` and volume
+`local-lekker-referral-tests-data`, with Docker networking disabled and no
+published ports. Existing resources with different ownership/isolation settings
+are rejected. No linked Supabase project, app environment, live records, payment
+provider or email service is accessed. Local bootstrap credentials are generated
+at runtime; fixture accounts use `example.test`.
+
+Each run creates a new database and prints its name. The environment and
+synthetic accounts are retained, including `referral_test.results`; failed
+behavior checks cause a nonzero exit, not a successful validation. Stop the
+container with `docker stop local-lekker-referral-tests`. Rerunning the script
+restarts it and creates a fresh test database without resetting previous runs.
+
+This is a focused integration fixture, **not a production schema replica**.
+It uses the bundled, migrated Supabase Auth schema, the repository's comprehensive
+base schema, signup trigger, role-resolution migration, canonical payment-ledger
+table definitions, and the current referral migration. Only required signup
+profile columns are added to the old base schema. A temporary Auth service,
+sharing the database's offline network namespace, verifies password sign-in for
+the created rep and is removed afterwards. Auth tokens are not printed.
+Payment finalizers, later schema changes, notifications, Flutter UI, QR scanning
+and Play Install Referrer are not exercised. Passing these checks alone does not
+authorize production deployment. Do not run these SQL fixtures against live data.
+
+Referral attribution is first-code-wins, even while pending. Retrying the same
+code is idempotent after payment. A conversion and its payment rows require a
+positive, dated successful payment from a trusted ledger, an active unexpired
+subscription, and a live unexpired member QR. Payments before attribution are
+excluded. Subscription, QR and ledger callbacks all reconcile these conditions,
+regardless of arrival order. Reconciliation is deferred to transaction completion
+to avoid payment/QR lock-order deadlocks; the runner also tests overlapping
+payment and QR transactions. One provider reference counts once across both
+billing ledgers; recurring payments retain the original referral.
+Displayed amounts are subscription payment totals, not calculated commission
+payouts. Refunds/chargebacks and full production-schema integration still require
+validation before a public rollout.
+
+New sales reps receive codes such as `LLCTHABO1`: the `LLC` prefix, their entered
+given name normalized to uppercase letters (up to 20 characters), and a globally
+unique sequence number without hyphens or leading zeros. Non-letter characters
+are omitted from the name so the numeric suffix stays unambiguous. Reps with the
+same name get different numbers. Sequence gaps are normal; the number is not a
+sales or commission count. Existing codes are never renamed, preserving shared QR links.
+Legacy random and hyphenated name-number codes are still accepted by the QR redirect.
+This server-side format change is compatible with the existing test APK.
+Migration `20261208110000` and the backwards-compatible redirect were deployed
+on 2026-12-08; no existing codes or referral records were rewritten.
+Migration `20261208123000` and the compact-compatible redirect were deployed and
+verified on 2026-12-08, preserving the existing sequence and all older codes.
+
+The referral migration `20261207120000` and public `referral-redirect` function
+were deployed to the linked backend on 2026-12-08 for controlled live testing.
+Unrelated missing migrations were not applied. The sideload test APK is
+`1.0.20+69`, built with:
+
+```powershell
+flutter build apk --release --no-pub --build-name=1.0.20 --build-number=69
+```
+
+Use the admin Reps tab to create a labelled test rep, then test a new member
+signup with that rep's manually entered code. It must remain pending until
+verified subscription payment and an active member QR. These are live services:
+payments are real. Do not fake payment success by editing subscription/QR rows.
+Sideloading cannot verify deferred Play Install Referrer attribution; test
+QR-to-Play-Store installation and automatic prefill through a Play internal
+testing release before public publication.
+
+## Phone home dashboard
+
+Below 620 logical pixels wide, Home uses a compact featured-deal carousel,
+a two-column shortcut grid and a single-line area selector. The layout fills
+the available screen height, with smaller cards on short phones. Members keep
+their QR, messages, profile and savings actions; guests see a compact sign-in
+prompt. Five randomly selected active deals rotate on each launch.
+Normal phone layouts are tested for zero vertical scroll at 320 x 640 and
+390 x 844. Large accessibility text or extra promotions/payment notices may
+still scroll rather than clipping controls. Wider and embedded layouts retain
+their existing presentation.
+
 ## Trusted partner category changes
 
 When an administrator changes a partner's category or special-category flags,
@@ -41,6 +129,69 @@ terms if required, and opening membership activation. Invitations are not claime
 and free periods do not begin until the introductory payment is verified.
 
 ## Server-owned membership billing
+
+### Renewal safety checks
+
+The `20261129120000_fail_safe_subscription_renewals.sql` migration rechecks
+account deactivation, cancellation, the exact due time and promotional
+entitlement when either app-managed renewal path claims a charge. The admin
+member screen displays completed calendar months and the free-period end for
+verified introductory offers. Lifetime offers do not renew. Incomplete or
+unverified promotional terms block automatic app-managed renewal and show
+"needs review"; existing offers without the new paid-cycle start snapshot
+require manual reconciliation, not a guessed backfill. This can block many
+existing renewals until their original terms have been verified.
+
+Admins can select **Review promotion** for an unverified offer and record its
+original UTC dates, free months or lifetime status, and an evidence reference.
+The review is audited and must not shorten a recorded entitlement. Reviewing a
+legacy (`migration_pending`) promotion alone does not permit renewal: it remains
+blocked even after its free period ends because Paystack ownership has not been
+verified. A safe provider-reconciliation process is still required; do not
+remove the block or change billing ownership without reconciling Paystack and
+any unresolved payments.
+
+Paystack-managed recurring subscriptions charge independently and cannot be
+stopped by these database checks. Inventory and reconcile them with Paystack
+separately. A payment already submitted before deactivation cannot be recalled
+by the claim check. Before rollout, test the migration on a disposable copy,
+verify and reconcile legacy promotion records, and deploy the dedicated
+Paystack cancellation worker described below. Do not replace the live legacy worker
+with the staged server-worker implementation. Release the admin UI only after
+the migration; if the RPC is unavailable, the screen reports that progress
+could not be loaded.
+
+### Durable Paystack cancellation
+
+Apply `20261203100000_durable_provider_cancellations.sql` before releasing the
+updated deactivation UI. It captures cancellation/deactivation intent before
+account deletion and retains the required billing identity independently of the
+deleted member. Existing cancellation requests are queued; promotion-review
+blocks alone are not cancellation intent.
+
+Deploy `scheduled-provider-cancellation-worker` separately using the existing
+`CRON_SECRET` and Paystack environment. Schedule authenticated POSTs every five
+minutes. Do not replace either renewal worker. The worker discovers every plan
+using paginated provider inventory, including when a SUB code was never saved,
+and verifies stopped statuses after cancellation. Missing or shared identities,
+provider failures and changing inventories remain pending for retry and review.
+Provider errors produce durable admin notifications. Members can read their own
+request status; admins can inspect `provider_cancellation_requests`.
+
+Retries do not shorten paid membership or QR access. Reactivation of billing or
+a deactivated account is blocked while cancellation is pending, preventing a
+late retry from cancelling a newly reactivated plan. A completed cancellation
+does not itself reactivate or create a membership. Verify an authenticated
+controlled invocation and the scheduled HTTP response before enabling the job.
+Review the backfill cohort and obtain approval before deploying to production.
+
+After the staged server renewal job exists, apply
+`20261203103000_frequent_server_renewals.sql` to run it every five minutes.
+Daily execution can miss a boundary just after 03:00 UTC, leaving an avoidable
+day-long QR-access gap. Existing due-time, free-period, cancellation and
+idempotency checks still apply; frequency does not permit early charging.
+The migration preserves the job's URL, credentials and active state, and leaves
+legacy renewal scheduling unchanged.
 
 Membership payments now use a dedicated `subscription-billing` Edge Function.
 Automatic renewal, saved-card manual payment, introductory checkout, callbacks

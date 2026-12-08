@@ -1,9 +1,10 @@
 import type { BillingProvider, VerifiedTransaction } from "./subscription-billing.ts"
 
-interface ProviderResponse {
+interface ProviderResponse<T = Record<string, unknown>> {
   status: boolean
   message: string
-  data: Record<string, unknown>
+  data: T
+  meta?: { total?: number }
 }
 
 export class PaystackBillingProvider implements BillingProvider {
@@ -14,14 +15,14 @@ export class PaystackBillingProvider implements BillingProvider {
     this.secret = secret
   }
 
-  private async request(path: string, body?: Record<string, unknown>): Promise<ProviderResponse> {
+  private async request<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>): Promise<ProviderResponse<T>> {
     const response = await fetch(`https://api.paystack.co${path}`, {
       method: body ? "POST" : "GET",
       headers: { Authorization: `Bearer ${this.secret}`, "Content-Type": "application/json" },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(20000),
     })
-    const result = await response.json() as ProviderResponse
+    const result = await response.json() as ProviderResponse<T>
     if (!response.ok || result.status !== true) {
       throw new Error(`Paystack request failed (${response.status}): ${result.message}`)
     }
@@ -51,6 +52,67 @@ export class PaystackBillingProvider implements BillingProvider {
 
   async submit(path: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     return (await this.request(path, body)).data
+  }
+
+  async cancellationInventory(customerCode: string | null, email: string): Promise<{ customerCode: string; codes: string[]; renewingCodes: string[] }> {
+    const customer = (await this.request(`/customer/${encodeURIComponent(customerCode || email)}`)).data
+    if (typeof customer.id !== "number" || typeof customer.customer_code !== "string" ||
+      typeof customer.email !== "string" || customer.email.toLowerCase() !== email.toLowerCase() ||
+      (customerCode && customer.customer_code !== customerCode)) {
+      throw new Error("Provider cancellation customer identity mismatch")
+    }
+    const codes = new Set<string>()
+    const renewingCodes: string[] = []
+    let seen = 0
+    let total: number | undefined
+    for (let page = 1; page <= 20; page++) {
+      const result = await this.request<unknown[]>(`/subscription?customer=${customer.id}&perPage=100&page=${page}`)
+      const pageTotal = result.meta?.total
+      if (!Array.isArray(result.data) || typeof pageTotal !== "number" || !Number.isInteger(pageTotal) || pageTotal < 0) {
+        throw new Error("Provider cancellation inventory unavailable")
+      }
+      if (total !== undefined && total !== pageTotal) throw new Error("Provider inventory changed during pagination")
+      total = pageTotal
+      for (const entry of result.data) {
+        if (typeof entry !== "object" || entry === null ||
+          !("subscription_code" in entry) || typeof entry.subscription_code !== "string" ||
+          !entry.subscription_code.startsWith("SUB_") ||
+          !("status" in entry) || !["active","attention","cancelled","complete","completed","disabled","non-renewing"].includes(String(entry.status)) ||
+          !("customer" in entry) || typeof entry.customer !== "object" || entry.customer === null ||
+          !("customer_code" in entry.customer) || entry.customer.customer_code !== customer.customer_code ||
+          codes.has(entry.subscription_code)) {
+          throw new Error("Provider cancellation inventory identity mismatch")
+        }
+        codes.add(entry.subscription_code)
+        if (["active","attention"].includes(String(entry.status))) renewingCodes.push(entry.subscription_code)
+      }
+      seen += result.data.length
+      if (seen === total) return { customerCode: customer.customer_code, codes: [...codes], renewingCodes }
+      if (seen > total || result.data.length === 0) throw new Error("Provider cancellation inventory incomplete")
+    }
+    throw new Error("Provider cancellation inventory exceeds safe batch limit")
+  }
+
+  async disableSubscription(subscriptionCode: string, expectedCustomerCode?: string): Promise<void> {
+    const result = await this.request(`/subscription/${encodeURIComponent(subscriptionCode)}`)
+    const assertCustomer = (data: Record<string, unknown>) => {
+      const customer = data.customer
+      if (expectedCustomerCode && (typeof customer !== "object" || customer === null ||
+        !("customer_code" in customer) || customer.customer_code !== expectedCustomerCode)) {
+        throw new Error("Provider subscription cancellation ownership mismatch")
+      }
+    }
+    assertCustomer(result.data)
+    const stopped = ["cancelled", "complete", "completed", "disabled", "non-renewing"]
+    const status = String(result.data.status ?? "")
+    if (stopped.includes(status)) return
+    if (!["active", "attention"].includes(status)) throw new Error("Unknown provider subscription status")
+    const token = typeof result.data.email_token === "string" ? result.data.email_token.trim() : ""
+    if (!token) throw new Error("Paystack subscription email token unavailable")
+    await this.request("/subscription/disable", { code: subscriptionCode, token })
+    const confirmed = (await this.request(`/subscription/${encodeURIComponent(subscriptionCode)}`)).data
+    assertCustomer(confirmed)
+    if (!stopped.includes(String(confirmed.status))) throw new Error("Provider cancellation is not confirmed")
   }
 
   async verify(reference: string): Promise<VerifiedTransaction | null> {

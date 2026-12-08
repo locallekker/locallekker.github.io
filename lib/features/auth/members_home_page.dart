@@ -31,6 +31,7 @@ import '../payments/pending_payments_page.dart';
 import 'widgets/trusted_partner_key_dialog.dart';
 import 'promotion_detail_page.dart';
 import '../../services/promotion_campaign_service.dart';
+import '../../services/referral_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:local_lekker/core/theme/app_colors.dart';
@@ -42,6 +43,7 @@ import '../../widgets/member_category_banner_row.dart';
 import 'welcome_page.dart';
 import '../../widgets/guest_sign_in_banner.dart';
 import '../../widgets/loading_screen.dart';
+import '../../widgets/featured_deals_banner.dart';
 
 class MembersHomePage extends StatefulWidget {
   final bool hideAppBar;
@@ -294,6 +296,8 @@ class _MembersHomePageState extends State<MembersHomePage>
     }
     _seedProfileFromSession();
     WidgetsBinding.instance.addObserver(this);
+    // Retry any referral code that could not be recorded during signup.
+    unawaited(ReferralService().recordPendingReferral());
     final usedSnapshot = _restoreFromSessionSnapshot();
     if (!usedSnapshot) {
       _loadUserData();
@@ -1980,13 +1984,38 @@ class _MembersHomePageState extends State<MembersHomePage>
     final double totalPosPayments =
       _savingsStats?['totalPosPayments']?.toDouble() ?? 0.0;
     final int totalDeals = _savingsStats?['totalDeals'] ?? 0;
+    final compact = MediaQuery.sizeOf(context).width < 620;
+    final hero = _isGuest
+        ? Padding(
+            padding: compact ? EdgeInsets.zero : const EdgeInsets.all(16),
+            child: Text(
+              compact ? 'Discover deals' : 'Discover Local Lekker deals',
+              style: TextStyle(
+                fontSize: compact ? 20 : 24,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          )
+        : _buildMemberHero(
+            context,
+            displayName,
+            totalSaved,
+            totalTips,
+            totalPaid,
+            totalInAppPayments,
+            totalPosPayments,
+            totalDeals,
+            compact: compact,
+          );
 
     return Scaffold(
       backgroundColor: AppColors.background,
       bottomNavigationBar: _buildBottomNav(context),
       body: SafeArea(
         bottom: false,
-        child: SingleChildScrollView(
+        child: compact
+            ? _buildPhoneHome(context, hero)
+            : SingleChildScrollView(
           controller: _homeScrollController,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2000,24 +2029,11 @@ class _MembersHomePageState extends State<MembersHomePage>
                   ),
                 ),
               // ── Hero ────────────────────────────────────────────────────
-              if (_isGuest)
+              hero,
+
                 const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text(
-                    'Discover Local Lekker deals',
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                  ),
-                )
-              else
-                _buildMemberHero(
-                  context,
-                  displayName,
-                  totalSaved,
-                  totalTips,
-                  totalPaid,
-                  totalInAppPayments,
-                  totalPosPayments,
-                  totalDeals,
+                  padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  child: FeaturedDealsBanner(),
                 ),
 
               // ── Promo banners ────────────────────────────────────────────
@@ -2068,6 +2084,92 @@ class _MembersHomePageState extends State<MembersHomePage>
     );
   }
 
+  Widget _buildPhoneHome(BuildContext context, Widget hero) {
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
+      controller: _homeScrollController,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: constraints.maxHeight - 12),
+        child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_isGuest && _showGuestBanner) ...[
+            GuestSignInBanner(
+              compact: true,
+              onSignIn: _openGuestSignIn,
+              onDismiss: () => setState(() => _showGuestBanner = false),
+            ),
+            const SizedBox(height: 8),
+          ],
+          hero,
+          const SizedBox(height: 4),
+          const FeaturedDealsBanner(compact: true),
+          if (_activePromotions.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 64,
+              child: PageView(
+                children: [
+                  for (final promo in _activePromotions)
+                    Card(
+                      margin: EdgeInsets.zero,
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.campaign, color: AppColors.primary),
+                        title: Text(
+                          promo['name'] ?? 'Promotion',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: const Text('View promotion'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => PromotionDetailPage(promotion: promo),
+                            ),
+                          );
+                          _loadActivePromotions();
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 4),
+          _buildQuickActions(context, dense: true),
+          if (!_isLoadingCities) ...[
+            const SizedBox(height: 4),
+            _buildCityFilterCard(compact: true),
+          ],
+          if (_pendingPaymentsCount > 0) ...[
+            const SizedBox(height: 8),
+            Material(
+              color: AppColors.accentSoft,
+              borderRadius: BorderRadius.circular(12),
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.payment, color: AppColors.primary),
+                title: Text('$_pendingPaymentsCount pending payments'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PendingPaymentsPage()),
+                ).then((_) => _loadPendingPaymentsCount()),
+              ),
+            ),
+          ],
+        ],
+      ),
+      ),
+      ),
+    );
+  }
+
   // ── Hero ─────────────────────────────────────────────────────────────────
 
   Widget _buildMemberHero(
@@ -2078,8 +2180,9 @@ class _MembersHomePageState extends State<MembersHomePage>
     double totalPaid,
     double totalInAppPayments,
     double totalPosPayments,
-    int totalDeals,
-  ) {
+    int totalDeals, {
+    bool compact = false,
+  }) {
     final profilePhotoUrl = _userProfile?['profile_photo_url'] as String?;
 
     return Container(
@@ -2112,7 +2215,9 @@ class _MembersHomePageState extends State<MembersHomePage>
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+            padding: compact
+                ? const EdgeInsets.all(8)
+                : const EdgeInsets.fromLTRB(16, 16, 16, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -2136,8 +2241,8 @@ class _MembersHomePageState extends State<MembersHomePage>
                                 },
                           child: _isUploadingProfilePhoto
                               ? Container(
-                                  width: 76,
-                                  height: 76,
+                                  width: compact ? 48 : 76,
+                                  height: compact ? 48 : 76,
                                   decoration: BoxDecoration(
                                     color: Colors.white.withValues(alpha: 0.14),
                                     borderRadius: BorderRadius.circular(20),
@@ -2161,7 +2266,7 @@ class _MembersHomePageState extends State<MembersHomePage>
                               : ProfilePhoto(
                                   imageUrl: profilePhotoUrl,
                                   displayName: displayName,
-                                  size: 76,
+                                  size: compact ? 48 : 76,
                                   shape: ProfilePhotoShape.roundedRect,
                                   borderRadius: 20,
                                   backgroundColor: Colors.white.withValues(alpha: 0.08),
@@ -2275,8 +2380,28 @@ class _MembersHomePageState extends State<MembersHomePage>
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                LayoutBuilder(
+                SizedBox(height: compact ? 8 : 14),
+                if (compact)
+                  Row(
+                    children: [
+                      IconButton.filledTonal(
+                        tooltip: 'Your QR Code',
+                        onPressed: _showQrCodePopup,
+                        icon: const Icon(Icons.qr_code_2_rounded),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _buildHeroStatsPanel(
+                          totalSaved: totalSaved,
+                          totalTips: totalTips,
+                          totalInAppPayments: totalInAppPayments,
+                          totalPosPayments: totalPosPayments,
+                          compact: true,
+                        ),
+                      ),
+                    ],
+                  )
+                else LayoutBuilder(
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 720;
 
@@ -2326,11 +2451,13 @@ class _MembersHomePageState extends State<MembersHomePage>
     required double totalTips,
     required double totalInAppPayments,
     required double totalPosPayments,
+    bool compact = false,
   }) {
     return Row(
       children: [
         Expanded(
           child: _buildHeroStatTile(
+            compact: compact,
             label: 'Saved',
             value: 'R${totalSaved.toStringAsFixed(0)}',
             icon: Icons.savings_outlined,
@@ -2340,6 +2467,7 @@ class _MembersHomePageState extends State<MembersHomePage>
         const SizedBox(width: 8),
         Expanded(
           child: _buildHeroStatTile(
+            compact: compact,
             label: 'Tips',
             value: 'R${totalTips.toStringAsFixed(0)}',
             icon: Icons.volunteer_activism,
@@ -2349,6 +2477,7 @@ class _MembersHomePageState extends State<MembersHomePage>
         const SizedBox(width: 8),
         Expanded(
           child: _buildHeroStatTile(
+            compact: compact,
             label: 'In-App',
             value: 'R${totalInAppPayments.toStringAsFixed(0)}',
             icon: Icons.credit_card,
@@ -2358,6 +2487,7 @@ class _MembersHomePageState extends State<MembersHomePage>
         const SizedBox(width: 8),
         Expanded(
           child: _buildHeroStatTile(
+            compact: compact,
             label: 'POS',
             value: 'R${totalPosPayments.toStringAsFixed(0)}',
             icon: Icons.storefront_outlined,
@@ -2373,9 +2503,13 @@ class _MembersHomePageState extends State<MembersHomePage>
     required String value,
     required IconData icon,
     required Color accentColor,
+    bool compact = false,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+      padding: EdgeInsets.symmetric(
+        vertical: compact ? 6 : 10,
+        horizontal: compact ? 4 : 8,
+      ),
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.11),
         borderRadius: BorderRadius.circular(14),
@@ -2388,6 +2522,7 @@ class _MembersHomePageState extends State<MembersHomePage>
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (!compact) ...[
           Container(
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
@@ -2397,6 +2532,7 @@ class _MembersHomePageState extends State<MembersHomePage>
             child: Icon(icon, size: 15, color: accentColor),
           ),
           const SizedBox(height: 8),
+          ],
           Text(
             label,
             maxLines: 1,
@@ -2412,9 +2548,9 @@ class _MembersHomePageState extends State<MembersHomePage>
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
+            style: TextStyle(
               color: Colors.white,
-              fontSize: 15,
+              fontSize: compact ? 13 : 15,
               fontWeight: FontWeight.w900,
               letterSpacing: -0.03,
             ),
@@ -2590,23 +2726,29 @@ class _MembersHomePageState extends State<MembersHomePage>
     );
   }
 
-  Widget _buildQuickActions(BuildContext context) {
+  Widget _buildQuickActions(BuildContext context, {bool dense = false}) {
+    void openDeals() => Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => DealSelectionPage(cityFilter: _selectedCity),
+      ),
+    );
+
     return Column(
       children: [
+        if (!dense) ...[
         _buildActionTile(
           icon: Icons.local_offer_outlined,
           label: 'Find Deals',
           color: AppColors.accent,
           bgColor: AppColors.accent.withValues(alpha: 0.12),
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(
-              builder: (_) => DealSelectionPage(cityFilter: _selectedCity),
-            ),
-          ),
+          onTap: openDeals,
         ),
         const SizedBox(height: 10),
+        ],
         MemberCategoryBannerRow(
+          dense: dense,
+          onTapDeals: dense ? openDeals : null,
           onTapPartners: () => Navigator.push(
             context,
             MaterialPageRoute(
@@ -2768,11 +2910,15 @@ class _MembersHomePageState extends State<MembersHomePage>
 
   // ── City filter card ─────────────────────────────────────────────────────
 
-  Widget _buildCityFilterCard() {
+  Widget _buildCityFilterCard({bool compact = false}) {
     return GestureDetector(
       onTap: _showCityFilterBottomSheet,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 12 : 16,
+          vertical: compact ? 8 : 12,
+        ),
         decoration: BoxDecoration(
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
@@ -2790,13 +2936,15 @@ class _MembersHomePageState extends State<MembersHomePage>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (_selectedProvince != null)
+                  if (_selectedProvince != null && !compact)
                     Text(
                       _selectedProvince!,
                       style: TextStyle(fontSize: 10, color: Colors.grey.shade600),
                     ),
                   Text(
                     _selectedCity ?? 'All Areas',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,

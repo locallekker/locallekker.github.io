@@ -7,6 +7,7 @@ import 'dart:async';
 import '../../services/supabase_service.dart';
 import '../../services/navigation_service.dart';
 import '../../services/promotion_campaign_service.dart';
+import '../../services/referral_service.dart';
 import '../member/member_terms_content.dart';
 import '../member/member_terms_page.dart';
 import 'widgets/otp_verification_dialog.dart';
@@ -32,6 +33,14 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+  final _referralCodeController = TextEditingController();
+
+  // Referral code state: pre-filled from the Play Store install referrer
+  // when the member arrived via a sales rep QR code.
+  String? _prefilledReferralCode;
+  Timer? _referralDebounce;
+  bool? _referralCodeValid;
+  bool _checkingReferralCode = false;
 
   DateTime? _selectedDate;
   bool _showDobValidationError = false;
@@ -1841,8 +1850,67 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    _prefillReferralCode();
+  }
+
+  Future<void> _prefillReferralCode() async {
+    final code = await ReferralService().getPendingCode();
+    if (!mounted || code == null || code.isEmpty) return;
+    setState(() {
+      _prefilledReferralCode = code;
+      _referralCodeController.text = code;
+    });
+    _validateReferralCodeDebounced(immediate: true);
+  }
+
+  void _validateReferralCodeDebounced({bool immediate = false}) {
+    _referralDebounce?.cancel();
+    final code = _referralCodeController.text.trim();
+    if (code.isEmpty) {
+      setState(() {
+        _referralCodeValid = null;
+        _checkingReferralCode = false;
+      });
+      return;
+    }
+    setState(() => _checkingReferralCode = true);
+    _referralDebounce = Timer(
+      Duration(milliseconds: immediate ? 0 : 600),
+      () async {
+        final repName = await ReferralService().validateCode(code);
+        if (!mounted) return;
+        setState(() {
+          _checkingReferralCode = false;
+          _referralCodeValid = repName != null;
+        });
+      },
+    );
+  }
+
+  /// Persists and records the referral code once the new account has an
+  /// authenticated session. Failures are non-fatal: the pending code stays
+  /// in SharedPreferences and is retried on the next home-page load.
+  Future<void> _attachReferralIfAny() async {
+    final code = _referralCodeController.text.trim();
+    if (code.isEmpty) return;
+    final source = _prefilledReferralCode != null &&
+            code.toUpperCase() == _prefilledReferralCode!.toUpperCase()
+        ? 'qr_install'
+        : 'manual';
+    try {
+      await ReferralService().savePendingCode(code, source: source);
+      await ReferralService().recordPendingReferral();
+    } catch (e) {
+      _logger.w('Referral attachment failed (will retry after login): $e');
+    }
+  }
+
+  @override
   void dispose() {
     _emailDebounce?.cancel();
+    _referralDebounce?.cancel();
     _nameController.dispose();
     _surnameController.dispose();
     _streetController.dispose();
@@ -1852,6 +1920,7 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
+    _referralCodeController.dispose();
     super.dispose();
   }
 
@@ -2124,6 +2193,36 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
                 validator: (value) => value?.trim().isEmpty ?? true
                     ? 'Please enter your contact number'
                     : null,
+              ),
+              TextFormField(
+                controller: _referralCodeController,
+                decoration: InputDecoration(
+                  labelText: 'Referral Code (optional)',
+                  helperText:
+                      'Entered automatically if you scanned a rep\'s QR code',
+                  suffixIcon: _checkingReferralCode
+                      ? const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        )
+                      : _referralCodeValid == true
+                          ? const Icon(Icons.check_circle, color: Colors.green)
+                          : _referralCodeValid == false
+                              ? const Icon(Icons.error, color: Colors.red)
+                              : null,
+                ),
+                textCapitalization: TextCapitalization.characters,
+                onChanged: (_) => _validateReferralCodeDebounced(),
+                validator: (value) {
+                  if ((value ?? '').trim().isEmpty) return null;
+                  return _referralCodeValid == false
+                      ? 'This referral code is not valid'
+                      : null;
+                },
               ),
               const SizedBox(height: 16),
               CheckboxListTile(
@@ -2884,6 +2983,9 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
 
             // Membership record is now created by the createUserProfile function
 
+            // Attach the sales rep referral (if a code was entered/scanned).
+            await _attachReferralIfAny();
+
             _logger.i('About to trigger payment navigation');
 
             // Set flag to trigger navigation to payment in build method
@@ -2906,6 +3008,7 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
                 _logger.w(
                   'Profile write failed but profile exists for $uid. Continuing to payment flow.',
                 );
+                await _attachReferralIfAny();
                 if (mounted) {
                   _scaffoldMessenger.showSnackBar(
                     const SnackBar(

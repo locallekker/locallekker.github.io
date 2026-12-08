@@ -167,8 +167,9 @@ test("missing ownership or provider inventory blocks charging", async () => {
 test("cancellation before claim blocks submission", async () => {
   const f = fixture()
   f.state.cancelled = true
-  await runSubscriptionBilling(f.store, f.provider, f.request)
+  await assert.rejects(runSubscriptionBilling(f.store, f.provider, f.request), /submission blocked/)
   assert.equal(f.state.submissions.length, 0)
+  assert.equal(f.cycle.state, "ready")
 })
 
 test("another member cannot verify the obligation", async () => {

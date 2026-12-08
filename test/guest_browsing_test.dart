@@ -401,10 +401,11 @@ void main() {
     },
   );
 
-  testWidgets('guest banner fits a narrow phone and sign-in action works', (
+  testWidgets('guest banner stays compact on a narrow phone and actions work', (
     tester,
   ) async {
     var tapped = false;
+    var dismissed = false;
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -414,13 +415,19 @@ void main() {
         home: Scaffold(
           body: GuestSignInBanner(
             onSignIn: () => tapped = true,
-            onDismiss: () {},
+            onDismiss: () => dismissed = true,
           ),
         ),
       ),
     );
+    expect(
+      tester.getSize(find.byType(GuestSignInBanner)).height,
+      lessThanOrEqualTo(120),
+    );
     await tester.tap(find.text('Sign up or sign in'));
     expect(tapped, isTrue);
+    await tester.tap(find.byTooltip('Close sign-in banner'));
+    expect(dismissed, isTrue);
     expect(tester.takeException(), isNull);
   });
 

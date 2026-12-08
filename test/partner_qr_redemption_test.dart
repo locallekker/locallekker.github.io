@@ -77,7 +77,77 @@ void main() {
     expect((requestBody!['p_checkout'] as Map)['terms_revision'], 'revision-one');
   });
 
+  test('simplified flow submits the computed total as the POS total', () async {
+    Map<String, dynamic>? requestBody;
+    final client = SupabaseClient(
+      'https://example.supabase.co',
+      'test-key',
+      httpClient: MockClient((request) async {
+        requestBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          '"redemption-id"',
+          200,
+          headers: {'content-type': 'application/json'},
+          request: request,
+        );
+      }),
+    );
+    final deal = discount(fixedAmount: 16);
+    // The page auto-derives the bill as regular unit price × quantity and no
+    // longer collects tip, extras, or a typed till total.
+    final quote = PartnerQrRedemptionService.quote(
+      deal: deal,
+      billTotal: 95 * 2,
+      quantity: 2,
+    );
+    await PartnerQrRedemptionService(client: client).completeRedemption(
+      businessId: 'business',
+      redemptionSessionId: 'session',
+      deal: deal,
+      quote: quote,
+      posTotal: quote.total,
+      idempotencyKey: 'key',
+      extrasAmount: 0,
+      checkoutNotes: '',
+    );
+    expect(requestBody!['p_pos_total'], quote.total);
+    expect(requestBody!['p_pos_total'], 158);
+  });
+
   group('Partner QR redemption calculator', () {
+    test('calculates a buy-get deal from an auto-derived bill', () {
+      // Mockup example: 2 × bundle, regular R95 each, deal price R79 each.
+      final deal = discount(
+        type: 'buy_get',
+        customData: {'buy_item_price': 95.0, 'total_price': 79.0},
+      );
+      final quote = PartnerQrRedemptionService.quote(
+        deal: deal,
+        billTotal: 95 * 2,
+        quantity: 2,
+      );
+
+      expect(quote.isValid, isTrue);
+      expect(quote.billTotal, 190);
+      expect(quote.discount, 32);
+      expect(quote.total, 158);
+    });
+
+    test('calculates a bill percentage from the eligible amount alone', () {
+      final quote = PartnerQrRedemptionService.quote(
+        deal: discount(
+          isBillDiscount: true,
+          percentage: 20,
+          billDiscountData: {'isPercentage': true},
+        ),
+        billTotal: 400,
+      );
+
+      expect(quote.isValid, isTrue);
+      expect(quote.discount, 80);
+      expect(quote.total, 320);
+    });
+
     test('calculates a fixed-price deal for multiple items', () {
       final quote = PartnerQrRedemptionService.quote(
         deal: discount(fixedAmount: 16),

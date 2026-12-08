@@ -1,12 +1,43 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../models/discount.dart';
 import '../../models/restaurant_deal.dart';
 import '../../services/partner_qr_redemption_service.dart';
+import '../auth/deal_authorization_dashboard.dart';
 
+/// Returned as the page's navigation result when the partner wants to scan
+/// another member QR code straight away.
+const String kScanAnotherQrResult = 'scan_again';
+
+/// Snapshot of a confirmed redemption shown on the confirmation screen.
+class _ConfirmedRedemption {
+  final String memberName;
+  final String dealName;
+  final int? quantity;
+  final double totalDealPrice;
+  final double savings;
+  final DateTime confirmedAt;
+
+  const _ConfirmedRedemption({
+    required this.memberName,
+    required this.dealName,
+    required this.quantity,
+    required this.totalDealPrice,
+    required this.savings,
+    required this.confirmedAt,
+  });
+}
+
+/// Combined member verification + deal selection + redemption screen.
+///
+/// Simplified flow: the member's verified details are shown at the top, the
+/// business's active deals below. Only the essential input (quantity or
+/// eligible amount) is required; savings are calculated automatically and the
+/// computed total is submitted, so no POS till total needs to be typed in.
 class PartnerQrRedemptionPage extends StatefulWidget {
   final String businessId;
   final String redemptionSessionId;
@@ -26,13 +57,15 @@ class PartnerQrRedemptionPage extends StatefulWidget {
 
 class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   static const _green = Color(0xFF005846);
+  static const _lightGreen = Color(0xFFE8F3EF);
   final _service = PartnerQrRedemptionService();
+
+  // Restaurant deals still need the bill total for their server-validated
+  // calculations; all other deal types derive the bill automatically.
   final _billController = TextEditingController();
-  final _tipController = TextEditingController(text: '0');
-  final _extrasController = TextEditingController(text: '0');
-  final _posController = TextEditingController();
+  final _eligibleAmountController = TextEditingController();
   final _manualPriceController = TextEditingController();
-  final _adjustmentsController = TextEditingController();
+  final _notesController = TextEditingController();
   final Map<String, TextEditingController> _detailControllers = {};
   final String _idempotencyKey = const Uuid().v4();
 
@@ -40,9 +73,21 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   Discount? _selectedDeal;
   bool _loadingDeals = true;
   bool _submitting = false;
+  bool _showNotes = false;
   String? _loadError;
-  String? _redemptionId;
   int _quantity = 1;
+  _ConfirmedRedemption? _confirmation;
+
+  String get _memberName => [
+        widget.member['name']?.toString() ?? '',
+        widget.member['surname']?.toString() ?? '',
+      ].where((part) => part.isNotEmpty).join(' ');
+
+  String? get _memberDisplayId {
+    final raw = widget.member['member_id']?.toString().replaceAll('-', '');
+    if (raw == null || raw.length < 6) return null;
+    return 'LL${raw.substring(0, 6).toUpperCase()}';
+  }
 
   @override
   void initState() {
@@ -50,11 +95,8 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     _loadDeals();
     for (final controller in [
       _billController,
-      _tipController,
-      _extrasController,
-      _posController,
+      _eligibleAmountController,
       _manualPriceController,
-      _adjustmentsController,
     ]) {
       controller.addListener(_refreshQuote);
     }
@@ -63,11 +105,9 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   @override
   void dispose() {
     _billController.dispose();
-    _tipController.dispose();
-    _extrasController.dispose();
-    _posController.dispose();
+    _eligibleAmountController.dispose();
     _manualPriceController.dispose();
-    _adjustmentsController.dispose();
+    _notesController.dispose();
     for (final controller in _detailControllers.values) {
       controller.dispose();
     }
@@ -106,13 +146,34 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
 
   double _detailAmount(String key) => _number(_detailController(key));
 
+  /// Regular (pre-deal) unit price used to derive the bill automatically.
+  double _unitRegularPrice(Discount deal) {
+    if (deal.isPercentItem && deal.requiresManualPrice) {
+      return _number(_manualPriceController);
+    }
+    if (deal.isBuyGet) {
+      final buyPrice = (deal.customData?['buy_item_price'] as num?)?.toDouble();
+      return buyPrice ?? deal.itemPrice;
+    }
+    return deal.itemPrice;
+  }
+
+  /// Bill total submitted with the redemption. Only restaurant deals and
+  /// bill discounts need partner input; item deals use price × quantity.
+  double _autoBillTotal(Discount deal) {
+    if (deal.restaurantConfig != null) return _number(_billController);
+    if (deal.isBillDiscount) return _number(_eligibleAmountController);
+    final units = deal.isWeightBased ? _quantity / 1000 : _quantity.toDouble();
+    return _unitRegularPrice(deal) * units;
+  }
+
   RestaurantDealInputs? _restaurantInputs(Discount deal) {
     final config = deal.restaurantConfig;
     if (config == null) return null;
     final type = config.type;
     return RestaurantDealInputs(
       billTotal: _number(_billController),
-      tip: _number(_tipController),
+      tip: 0,
       excludedAmount: type == RestaurantDealType.foodPercent
           ? _detailAmount('excluded_amount')
           : 0,
@@ -155,22 +216,306 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     if (deal == null) return null;
     return PartnerQrRedemptionService.quote(
       deal: deal,
-      billTotal: _number(_billController),
-      tip: _number(_tipController),
+      billTotal: _autoBillTotal(deal),
       quantity: _quantity,
       manualUnitPrice: _number(_manualPriceController),
-      excludedAmount: _detailAmount('excluded_amount'),
-      extrasAmount: _number(_extrasController),
       restaurantInputs: _restaurantInputs(deal),
     );
   }
 
-  Widget _moneyField(String label, TextEditingController controller) =>
+  /// Whether the partner has provided enough input for an error to be
+  /// meaningful (avoids showing validation errors before any typing).
+  bool _hasRequiredInput(Discount deal) {
+    if (deal.restaurantConfig != null) {
+      return _billController.text.trim().isNotEmpty;
+    }
+    if (deal.isBillDiscount) {
+      return _eligibleAmountController.text.trim().isNotEmpty;
+    }
+    if (deal.isPercentItem && deal.requiresManualPrice) {
+      return _manualPriceController.text.trim().isNotEmpty;
+    }
+    return true;
+  }
+
+  void _selectDeal(Discount deal) {
+    setState(() {
+      _selectedDeal = deal;
+      _quantity = deal.isWeightBased ? 100 : 1;
+      _billController.clear();
+      _eligibleAmountController.clear();
+      _manualPriceController.clear();
+      _notesController.clear();
+      _showNotes = false;
+      for (final controller in _detailControllers.values) {
+        controller.clear();
+      }
+      final config = deal.restaurantConfig;
+      if (config != null) {
+        switch (config.type) {
+          case RestaurantDealType.bogo:
+            _detailController('item_qty').text =
+                '${config.integer('buy_qty', 1) + config.integer('free_qty', 1)}';
+            break;
+          case RestaurantDealType.setMenu:
+            _detailController('menu_qty').text = '1';
+            break;
+          case RestaurantDealType.kidsFree:
+            _detailController('adult_qty').text = '1';
+            _detailController('kid_qty').text = '1';
+            break;
+          case RestaurantDealType.freeItem:
+            _detailController('qualifying_qty').text = '1';
+            _detailController('free_qty').text = '1';
+            break;
+          case RestaurantDealType.group:
+            _detailController('party_size').text = '${config.minPartySize}';
+            break;
+          case RestaurantDealType.foodPercent:
+          case RestaurantDealType.happyHour:
+          case RestaurantDealType.birthday:
+            break;
+        }
+      }
+    });
+  }
+
+  Future<void> _submit() async {
+    final deal = _selectedDeal;
+    final quote = _quoteFor(deal);
+    if (deal == null || quote == null || !quote.isValid) return;
+    setState(() => _submitting = true);
+    try {
+      // The computed total is submitted as the POS total, so the server's
+      // consistency check passes without the partner typing the till total.
+      await _service.completeRedemption(
+        businessId: widget.businessId,
+        redemptionSessionId: widget.redemptionSessionId,
+        deal: deal,
+        quote: quote,
+        posTotal: quote.total,
+        idempotencyKey: _idempotencyKey,
+        extrasAmount: 0,
+        checkoutNotes: _notesController.text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _confirmation = _ConfirmedRedemption(
+          memberName: _memberName,
+          dealName: deal.name,
+          quantity: deal.restaurantConfig == null && !deal.isBillDiscount
+              ? _quantity
+              : null,
+          totalDealPrice: quote.total,
+          savings: quote.discount,
+          confirmedAt: DateTime.now(),
+        );
+        _submitting = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(_readableError(e)),
+          backgroundColor: Colors.red.shade700,
+        ),
+      );
+    }
+  }
+
+  String _readableError(Object error) {
+    final text = error.toString();
+    if (text.contains('DEAL_TERMS_CHANGED')) {
+      return 'This deal has changed. Reopen it and try again.';
+    }
+    final marker = text.indexOf('QR_REDEMPTION_');
+    if (marker >= 0) {
+      final messageStart = text.indexOf(':', marker);
+      if (messageStart >= 0) {
+        final messageEnd = text.indexOf(RegExp(r', code:|\)$'), messageStart);
+        return text
+            .substring(
+              messageStart + 1,
+              messageEnd < 0 ? text.length : messageEnd,
+            )
+            .trim();
+      }
+    }
+    return text.replaceFirst('Exception: ', '').trim();
+  }
+
+  String _money(double amount) =>
+      '${amount < 0 ? '-' : ''}R ${amount.abs().toStringAsFixed(2)}';
+
+  // ---------------------------------------------------------------------
+  // Member header (combined verification step)
+  // ---------------------------------------------------------------------
+
+  Widget _memberHeader() {
+    final photoUrl = widget.member['profile_photo_url'] as String?;
+    final name = _memberName;
+    final displayId = _memberDisplayId;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            CircleAvatar(
+              radius: 36,
+              backgroundColor: _lightGreen,
+              backgroundImage: photoUrl?.isNotEmpty == true
+                  ? NetworkImage(photoUrl!)
+                  : null,
+              child: photoUrl?.isNotEmpty == true
+                  ? null
+                  : const Icon(Icons.person, size: 36, color: _green),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              name.isEmpty ? 'Verified member' : name,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+              textAlign: TextAlign.center,
+            ),
+            if (displayId != null) ...[
+              const SizedBox(height: 2),
+              Text(
+                'Member ID: $displayId',
+                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: _lightGreen,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check_circle, color: _green, size: 18),
+                  SizedBox(width: 6),
+                  Text(
+                    'Valid Local Lekker Member',
+                    style: TextStyle(
+                      color: _green,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Deal selection
+  // ---------------------------------------------------------------------
+
+  String _dealPriceLine(Discount deal) {
+    final dealPrice = deal.dealPrice;
+    if (!deal.isBillDiscount &&
+        deal.restaurantConfig == null &&
+        deal.itemPrice > 0 &&
+        dealPrice > 0 &&
+        dealPrice < deal.itemPrice) {
+      return 'R${dealPrice.toStringAsFixed(2)} (was R${deal.itemPrice.toStringAsFixed(2)})';
+    }
+    return deal.discountDisplay;
+  }
+
+  Widget _dealImage(Discount deal) {
+    final url = deal.imageUrl;
+    final fallback = Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: _lightGreen,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(
+        deal.isRestaurantDeal
+            ? Icons.restaurant_menu
+            : Icons.local_offer_outlined,
+        color: _green,
+      ),
+    );
+    if (url == null || url.isEmpty) return fallback;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: Image.network(
+        url,
+        width: 48,
+        height: 48,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+
+  Widget _dealSelection() => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Select a deal to redeem',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Showing deals for your business',
+            style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
+          ),
+          const SizedBox(height: 8),
+          if (_deals.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('There are no active deals to redeem.'),
+              ),
+            ),
+          ..._deals.map((deal) {
+            final selected = _selectedDeal?.id == deal.id;
+            return Card(
+              color: selected ? _lightGreen : Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: selected
+                    ? const BorderSide(color: _green, width: 1.5)
+                    : BorderSide(color: Colors.grey.shade200),
+              ),
+              child: ListTile(
+                leading: _dealImage(deal),
+                title: Text(
+                  deal.name,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(_dealPriceLine(deal)),
+                trailing: selected
+                    ? const Icon(Icons.check_circle, color: _green)
+                    : const Icon(Icons.chevron_right),
+                onTap: () => _selectDeal(deal),
+              ),
+            );
+          }),
+        ],
+      );
+
+  // ---------------------------------------------------------------------
+  // Simplified inputs
+  // ---------------------------------------------------------------------
+
+  Widget _moneyField(String label, TextEditingController controller,
+          {String? hint}) =>
       TextField(
         controller: controller,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: InputDecoration(
           labelText: label,
+          hintText: hint,
           prefixText: 'R ',
           border: const OutlineInputBorder(),
         ),
@@ -190,94 +535,81 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     );
   }
 
-  Widget _dealSelection() => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Choose a deal',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+  Widget _quantityStepper(Discount deal) {
+    final step = deal.isWeightBased ? 100 : 1;
+    final minimum = deal.isWeightBased ? 100 : 1;
+    final maximum = deal.isWeightBased ? 200000 : 200;
+    final lockedToOne = deal.isOnceOff && !deal.isWeightBased;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          deal.isWeightBased
+              ? 'Weight (grams)'
+              : deal.isBuyGet
+                  ? 'Number of deal bundles'
+                  : 'Quantity',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.grey.shade300),
+            borderRadius: BorderRadius.circular(10),
           ),
-          const SizedBox(height: 8),
-          if (_deals.isEmpty)
-            const Card(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('There are no active deals to redeem.'),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              IconButton(
+                onPressed: !lockedToOne && _quantity > minimum
+                    ? () => setState(() => _quantity -= step)
+                    : null,
+                icon: const Icon(Icons.remove),
               ),
-            ),
-          ..._deals.map((deal) {
-            final selected = _selectedDeal?.id == deal.id;
-            return Card(
-              color: selected ? const Color(0xFFE8F3EF) : Colors.white,
-              child: ListTile(
-                leading: Icon(
-                  deal.isRestaurantDeal
-                      ? Icons.restaurant_menu
-                      : Icons.local_offer_outlined,
-                  color: _green,
+              Text(
+                '$_quantity',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
                 ),
-                title: Text(deal.name),
-                subtitle: Text(deal.discountDisplay),
-                trailing: selected
-                    ? const Icon(Icons.check_circle, color: _green)
-                    : const Icon(Icons.chevron_right),
-                onTap: () {
-                  setState(() {
-                    _selectedDeal = deal;
-                    _quantity = deal.isWeightBased ? 100 : 1;
-                    _billController.clear();
-                    _tipController.text = '0';
-                    _extrasController.text = '0';
-                    _posController.clear();
-                    _manualPriceController.clear();
-                    _adjustmentsController.clear();
-                    for (final controller in _detailControllers.values) {
-                      controller.clear();
-                    }
-                    final config = deal.restaurantConfig;
-                    if (config != null) {
-                      switch (config.type) {
-                        case RestaurantDealType.bogo:
-                          _detailController('item_qty').text =
-                              '${config.integer('buy_qty', 1) + config.integer('free_qty', 1)}';
-                          break;
-                        case RestaurantDealType.setMenu:
-                          _detailController('menu_qty').text = '1';
-                          break;
-                        case RestaurantDealType.kidsFree:
-                          _detailController('adult_qty').text = '1';
-                          _detailController('kid_qty').text = '1';
-                          break;
-                        case RestaurantDealType.freeItem:
-                          _detailController('qualifying_qty').text = '1';
-                          _detailController('free_qty').text = '1';
-                          break;
-                        case RestaurantDealType.group:
-                          _detailController('party_size').text =
-                              '${config.minPartySize}';
-                          break;
-                        case RestaurantDealType.foodPercent:
-                        case RestaurantDealType.happyHour:
-                        case RestaurantDealType.birthday:
-                          break;
-                      }
-                    }
-                  });
-                },
               ),
-            );
-          }),
+              IconButton(
+                onPressed: !lockedToOne && _quantity + step <= maximum
+                    ? () => setState(
+                          () => _quantity =
+                              math.min(_quantity + step, maximum).toInt(),
+                        )
+                    : null,
+                icon: const Icon(Icons.add),
+              ),
+            ],
+          ),
+        ),
+        if (lockedToOne) ...[
+          const SizedBox(height: 4),
+          Text(
+            'This one-time deal can only be redeemed once.',
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+          ),
         ],
-      );
+      ],
+    );
+  }
 
   Widget _restaurantFields(Discount deal) {
     final config = deal.restaurantConfig;
     if (config == null) return const SizedBox.shrink();
     switch (config.type) {
       case RestaurantDealType.foodPercent:
-        return _moneyField('Excluded items (e.g. drinks)', _detailController('excluded_amount'));
+        return _moneyField(
+          'Excluded items (e.g. drinks)',
+          _detailController('excluded_amount'),
+        );
       case RestaurantDealType.happyHour:
-        return _moneyField('Total price of happy-hour items', _detailController('qualifying_amount'));
+        return _moneyField(
+          'Total price of happy-hour items',
+          _detailController('qualifying_amount'),
+        );
       case RestaurantDealType.bogo:
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -313,7 +645,9 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
       case RestaurantDealType.freeItem:
         return Row(
           children: [
-            Expanded(child: _quantityField('Qualifying items', 'qualifying_qty')),
+            Expanded(
+              child: _quantityField('Qualifying items', 'qualifying_qty'),
+            ),
             const SizedBox(width: 12),
             Expanded(child: _quantityField('Free items claimed', 'free_qty')),
           ],
@@ -324,164 +658,123 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
           'party_size',
         );
       case RestaurantDealType.birthday:
-        return const Text('The server will verify the member’s birthday and whether this treat was already redeemed.');
+        return const Text(
+          'The server will verify the member’s birthday and whether this treat was already redeemed.',
+        );
     }
   }
 
   Widget _dealInputs(Discount deal) {
     final isManualPrice = deal.isPercentItem && deal.requiresManualPrice;
-    final showQuantity = !deal.isBillDiscount && deal.restaurantConfig == null;
+    final isRestaurant = deal.restaurantConfig != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SizedBox(height: 12),
-        _moneyField(
-          'Original bill total (before deal, including extras)',
-          _billController,
-        ),
-        const SizedBox(height: 12),
-        if (showQuantity) ...[
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  deal.isWeightBased
-                      ? 'Weight (grams)'
-                      : deal.isBuyGet
-                          ? 'Number of deal bundles'
-                          : 'Quantity',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              IconButton(
-                onPressed: _quantity > (deal.isWeightBased ? 100 : 1)
-                    ? () => setState(() => _quantity -= deal.isWeightBased ? 100 : 1)
-                    : null,
-                icon: const Icon(Icons.remove_circle_outline),
-              ),
-              Text('$_quantity'),
-              IconButton(
-                onPressed: () => setState(
-                  () => _quantity = math.min(
-                    _quantity + (deal.isWeightBased ? 100 : 1),
-                    deal.isWeightBased ? 200000 : 200,
-                  ).toInt(),
-                ),
-                icon: const Icon(Icons.add_circle_outline),
-              ),
-            ],
+        if (isRestaurant) ...[
+          _moneyField('Bill total (before deal)', _billController),
+          const SizedBox(height: 12),
+          _restaurantFields(deal),
+        ] else if (deal.isBillDiscount) ...[
+          _moneyField(
+            'Eligible amount',
+            _eligibleAmountController,
+            hint: 'Amount the discount applies to',
           ),
+        ] else ...[
+          _quantityStepper(deal),
           if (isManualPrice) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
             _moneyField('Regular price per item', _manualPriceController),
           ],
         ],
-        if (deal.isBillDiscount) ...[
-          const SizedBox(height: 8),
-          _moneyField(
-            'Excluded items (optional)',
-            _detailController('excluded_amount'),
+        const SizedBox(height: 12),
+        if (_showNotes)
+          TextField(
+            controller: _notesController,
+            maxLines: 2,
+            maxLength: 500,
+            decoration: const InputDecoration(
+              labelText: 'Notes / adjustments (optional)',
+              hintText: 'For example, hash brown excluded',
+              border: OutlineInputBorder(),
+            ),
+          )
+        else
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => _showNotes = true),
+              icon: const Icon(Icons.note_add_outlined, size: 18),
+              label: const Text('Add note (optional)'),
+              style: TextButton.styleFrom(foregroundColor: _green),
+            ),
           ),
-        ],
-        if (deal.restaurantConfig != null) ...[
-          const SizedBox(height: 8),
-          _restaurantFields(deal),
-        ],
-        const SizedBox(height: 12),
-        _moneyField('Extras amount (already included above)', _extrasController),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _adjustmentsController,
-          maxLines: 2,
-          maxLength: 500,
-          decoration: const InputDecoration(
-            labelText: 'Exclusions / adjustments (optional)',
-            hintText: 'For example, hash brown excluded',
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (_) => _refreshQuote(),
-        ),
-        const SizedBox(height: 12),
-        _moneyField('Tip (optional)', _tipController),
       ],
     );
   }
 
-  Widget _summary(PartnerQrDealQuote quote) {
-    final enteredPosTotal = _number(_posController);
-    final matched = _posController.text.trim().isNotEmpty &&
-        (enteredPosTotal - quote.total).abs() <= 0.01;
+  // ---------------------------------------------------------------------
+  // Automatic price breakdown
+  // ---------------------------------------------------------------------
+
+  Widget _breakdown(Discount deal, PartnerQrDealQuote quote) {
+    final isItemDeal =
+        deal.restaurantConfig == null && !deal.isBillDiscount;
+    final showPerItem = isItemDeal && !deal.isWeightBased && _quantity > 0;
+    final unitRegular = _unitRegularPrice(deal);
+    final unitDeal = showPerItem ? unitRegular - quote.discount / _quantity : 0.0;
     return Card(
-      color: const Color(0xFFE8F3EF),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Review and confirm',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            if (showPerItem) ...[
+              _breakdownRow('Regular price per item', _money(unitRegular)),
+              _breakdownRow('Deal price per item', _money(unitDeal)),
+              const Divider(height: 16),
+            ],
+            if (quote.summary.isNotEmpty) ...[
+              Text(
+                quote.summary,
+                style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+              ),
+              const SizedBox(height: 8),
+            ],
+            _breakdownRow(
+              deal.isBillDiscount ? 'Eligible amount' : 'Total regular price',
+              _money(quote.billTotal),
             ),
-            const SizedBox(height: 12),
-            _summaryRow('Bill before deal', quote.billTotal),
-            if (_number(_extrasController) > 0)
-              _summaryRow(
-                'Extras (included in bill)',
-                _number(_extrasController),
-              ),
-            if (_adjustmentsController.text.trim().isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Text(
-                  'Adjustments: ${_adjustmentsController.text.trim()}',
-                  style: TextStyle(color: Colors.grey.shade700),
-                ),
-              ),
-            _summaryRow('Member savings', -quote.discount),
-            if (quote.tip > 0) _summaryRow('Tip', quote.tip),
-            const Divider(),
-            _summaryRow('Total to match the till', quote.total, bold: true),
-            const SizedBox(height: 12),
-            _moneyField('Enter the total shown on the till', _posController),
+            _breakdownRow('Total deal price', _money(quote.total), bold: true),
             const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(
-                  matched ? Icons.check_circle : Icons.info_outline,
-                  color: matched ? _green : Colors.orange.shade800,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    matched
-                        ? 'Till total matches. You can confirm the redemption.'
-                        : 'The till total must match R${quote.total.toStringAsFixed(2)}.',
+            Container(
+              width: double.infinity,
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: _lightGreen,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Member savings',
                     style: TextStyle(
-                      color: matched ? _green : Colors.orange.shade900,
-                      fontWeight: FontWeight.w600,
+                      color: _green,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              child: ElevatedButton.icon(
-                onPressed: matched && !_submitting ? _submit : null,
-                icon: _submitting
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.verified_outlined),
-                label: Text(_submitting ? 'Saving…' : 'Confirm redemption'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: _green,
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                ),
+                  Text(
+                    _money(quote.discount),
+                    style: const TextStyle(
+                      color: _green,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -490,7 +783,8 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     );
   }
 
-  Widget _summaryRow(String label, double amount, {bool bold = false}) => Padding(
+  Widget _breakdownRow(String label, String value, {bool bold = false}) =>
+      Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           children: [
@@ -503,7 +797,7 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
               ),
             ),
             Text(
-              '${amount < 0 ? '-' : ''}R${amount.abs().toStringAsFixed(2)}',
+              value,
               style: TextStyle(
                 fontWeight: bold ? FontWeight.bold : FontWeight.normal,
               ),
@@ -512,98 +806,146 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
         ),
       );
 
-  Future<void> _submit() async {
-    final deal = _selectedDeal;
-    final quote = _quoteFor(deal);
-    if (deal == null || quote == null || !quote.isValid) return;
-    setState(() => _submitting = true);
-    try {
-      final id = await _service.completeRedemption(
-        businessId: widget.businessId,
-        redemptionSessionId: widget.redemptionSessionId,
-        deal: deal,
-        quote: quote,
-        posTotal: _number(_posController),
-        idempotencyKey: _idempotencyKey,
-        extrasAmount: _number(_extrasController),
-        checkoutNotes: _adjustmentsController.text,
-      );
-      if (!mounted) return;
-      setState(() {
-        _redemptionId = id;
-        _submitting = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _submitting = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(_readableError(e)),
-          backgroundColor: Colors.red.shade700,
+  // ---------------------------------------------------------------------
+  // Confirmation screen
+  // ---------------------------------------------------------------------
+
+  Widget _confirmationView(_ConfirmedRedemption confirmation) {
+    final dateText =
+        DateFormat('d MMM yyyy, HH:mm').format(confirmation.confirmedAt);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Local Lekker'),
+        backgroundColor: _green,
+        foregroundColor: Colors.white,
+        automaticallyImplyLeading: false,
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const SizedBox(height: 16),
+            const Icon(Icons.check_circle, color: _green, size: 80),
+            const SizedBox(height: 16),
+            const Text(
+              'Redemption Confirmed!',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'The deal has been successfully redeemed.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey.shade600),
+            ),
+            const SizedBox(height: 24),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    _breakdownRow('Member', confirmation.memberName),
+                    _breakdownRow('Deal', confirmation.dealName),
+                    if (confirmation.quantity != null)
+                      _breakdownRow('Quantity', '${confirmation.quantity}'),
+                    _breakdownRow(
+                      'Total deal price',
+                      _money(confirmation.totalDealPrice),
+                    ),
+                    Container(
+                      margin: const EdgeInsets.symmetric(vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _lightGreen,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Member savings',
+                              style: TextStyle(
+                                color: _green,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            _money(confirmation.savings),
+                            style: const TextStyle(
+                              color: _green,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _breakdownRow('Date & time', dateText),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () =>
+                    Navigator.of(context).pop(kScanAnotherQrResult),
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Scan Another QR Code'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: _green,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const DealAuthorizationDashboard(),
+                    ),
+                  );
+                },
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _green,
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                child: const Text('View Recent Redemptions'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Done'),
+              ),
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
   }
 
-  String _readableError(Object error) {
-    final text = error.toString();
-    if (text.contains('DEAL_TERMS_CHANGED')) {
-      return 'This deal has changed. Reopen it and try again.';
-    }
-    final marker = text.indexOf('QR_REDEMPTION_');
-    if (marker >= 0) {
-      final messageStart = text.indexOf(':', marker);
-      if (messageStart >= 0) {
-        final messageEnd = text.indexOf(RegExp(r', code:|\)$'), messageStart);
-        return text.substring(
-          messageStart + 1,
-          messageEnd < 0 ? text.length : messageEnd,
-        ).trim();
-      }
-    }
-    return text.replaceFirst('Exception: ', '').trim();
-  }
+  // ---------------------------------------------------------------------
+  // Build
+  // ---------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    final name = [
-      widget.member['name']?.toString() ?? '',
-      widget.member['surname']?.toString() ?? '',
-    ].where((part) => part.isNotEmpty).join(' ');
+    final confirmation = _confirmation;
+    if (confirmation != null) return _confirmationView(confirmation);
 
-    if (_redemptionId != null) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Redemption complete')),
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.check_circle, color: _green, size: 72),
-                const SizedBox(height: 16),
-                const Text(
-                  'Deal redeemed',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Text('$name · ${_selectedDeal?.name ?? ''}'),
-                const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text('Done'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final quote = _quoteFor(_selectedDeal);
+    final deal = _selectedDeal;
+    final quote = _quoteFor(deal);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Deal redemption'),
@@ -626,32 +968,10 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
               : ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    Card(
-                      child: ListTile(
-                        leading: CircleAvatar(
-                          backgroundImage:
-                              (widget.member['profile_photo_url'] as String?)
-                                          ?.isNotEmpty ==
-                                      true
-                                  ? NetworkImage(
-                                      widget.member['profile_photo_url'] as String,
-                                    )
-                                  : null,
-                          child:
-                              (widget.member['profile_photo_url'] as String?)
-                                          ?.isNotEmpty ==
-                                      true
-                                  ? null
-                                  : const Icon(Icons.person),
-                        ),
-                        title: Text(name.isEmpty ? 'Verified member' : name),
-                        subtitle: const Text('Active Local Lekker member'),
-                        trailing: const Icon(Icons.verified, color: _green),
-                      ),
-                    ),
+                    _memberHeader(),
                     const SizedBox(height: 12),
                     _dealSelection(),
-                    if (_selectedDeal case final deal?) ...[
+                    if (deal != null) ...[
                       const SizedBox(height: 12),
                       Card(
                         child: Padding(
@@ -675,19 +995,44 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
                           ),
                         ),
                       ),
-                      if (quote != null) ...[
-                        const SizedBox(height: 12),
-                        if (!quote.isValid)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: Text(
-                              quote.error!,
-                              style: TextStyle(color: Colors.red.shade700),
+                      const SizedBox(height: 12),
+                      if (quote != null && quote.isValid) ...[
+                        _breakdown(deal, quote),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            onPressed: _submitting ? null : _submit,
+                            icon: _submitting
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.verified_outlined),
+                            label: Text(
+                              _submitting ? 'Saving…' : 'Confirm Redemption',
                             ),
-                          )
-                        else
-                          _summary(quote),
-                      ],
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _green,
+                              foregroundColor: Colors.white,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 14),
+                            ),
+                          ),
+                        ),
+                      ] else if (quote != null &&
+                          quote.error != null &&
+                          _hasRequiredInput(deal))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            quote.error!,
+                            style: TextStyle(color: Colors.red.shade700),
+                          ),
+                        ),
                     ],
                   ],
                 ),

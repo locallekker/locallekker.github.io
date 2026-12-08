@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../core/theme/app_colors.dart';
+import 'category_entry_banner.dart';
 import 'fresh_local_banner.dart';
 import 'local_eats_banner.dart';
 import 'local_sips_banner.dart';
@@ -37,6 +39,8 @@ class MemberCategoryBannerRow extends StatelessWidget {
   final int activeNewDeals;
   final int activePartnerCount;
   final int activeDealCount;
+  final bool dense;
+  final VoidCallback? onTapDeals;
 
   const MemberCategoryBannerRow({
     super.key,
@@ -63,19 +67,33 @@ class MemberCategoryBannerRow extends StatelessWidget {
     this.activeNewDeals = 0,
     this.activePartnerCount = 0,
     this.activeDealCount = 0,
+    this.dense = false,
+    this.onTapDeals,
   });
 
   @override
   Widget build(BuildContext context) {
     final compact =
-      showFreshLocal || showLocalSips || showLocalEats || showLocallyActive;
+        showFreshLocal || showLocalSips || showLocalEats || showLocallyActive;
 
     final banners = <Widget>[
+      if (onTapDeals != null)
+        CategoryEntryBanner(
+          onTap: onTapDeals!,
+          title: 'Find Deals',
+          subtitle: 'Browse all offers',
+          icon: Icons.local_offer_outlined,
+          gradientColors: const [AppColors.sunYellow, Color(0xFF956400)],
+          shadowColor: const Color(0xFF956400),
+          partnerCount: partnerCount,
+          dealCount: dealCount,
+          compact: true,
+        ),
       PartnersBanner(
         onTap: onTapPartners,
         partnerCount: partnerCount,
         dealCount: dealCount,
-        compact: compact,
+        compact: compact || dense,
       ),
       if (showFreshLocal)
         FreshLocalBanner(
@@ -111,17 +129,28 @@ class MemberCategoryBannerRow extends StatelessWidget {
         ),
     ];
 
-    if (banners.length == 1) return banners.first;
+    if (banners.length == 1 && !dense) return banners.first;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final columns = constraints.maxWidth < 620
+        final columns = dense || constraints.maxWidth < 620
             ? 2
             : (banners.length > 4 ? 3 : banners.length);
         final rows = (banners.length + columns - 1) ~/ columns;
+        final screenHeight = MediaQuery.sizeOf(context).height;
+        final rowHeight = dense
+            ? (screenHeight >= 800
+                      ? 108.0
+                      : screenHeight >= 700
+                      ? 80.0
+                      : 56.0) *
+                  MediaQuery.textScalerOf(
+                    context,
+                  ).scale(1).clamp(1.0, double.infinity)
+            : 132.0;
 
         return SizedBox(
-          height: rows * 132.0 + (rows - 1) * 8.0,
+          height: rows * rowHeight + (rows - 1) * 8.0,
           child: Column(
             children: [
               for (var row = 0; row < rows; row++) ...[

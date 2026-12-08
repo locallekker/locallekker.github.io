@@ -12,6 +12,7 @@ import 'package:local_lekker/features/auth/password_reset_page.dart';
 import 'package:local_lekker/features/auth/trusted_partner_home_page.dart';
 import 'package:local_lekker/features/auth/members_home_page.dart';
 import 'package:local_lekker/features/admin/admin_dashboard_screen.dart';
+import 'package:local_lekker/features/sales_rep/sales_rep_home_page.dart';
 import 'package:local_lekker/features/payments/payments_feature.dart';
 import 'package:local_lekker/features/auth/business_profile_page.dart';
 import 'package:local_lekker/features/auth/member_profile_page.dart';
@@ -611,6 +612,9 @@ class NavigationService {
           }
           return const AdminDashboardScreen();
 
+        case 'sales_rep':
+          return const SalesRepHomePage();
+
         case 'trusted_partner':
           // If trusted partner has not completed business setup, force them to BusinessProfilePage
           final isComplete = await SupabaseService.instance
@@ -698,6 +702,7 @@ class NavigationService {
         final role = await SupabaseService.instance.getUserRole(userId: currentUser.id);
         if (role?.toLowerCase() == 'trusted_partner') return const TrustedPartnerHomePage();
         if (role?.toLowerCase() == 'admin') return const AdminDashboardScreen();
+        if (role?.toLowerCase() == 'sales_rep') return const SalesRepHomePage();
         return const MembersHomePage();
       } catch (_) {
         return const WelcomePage();
@@ -753,6 +758,9 @@ class NavigationService {
       switch (role?.toLowerCase()) {
         case 'admin':
           homePage = const AdminDashboardScreen();
+          break;
+        case 'sales_rep':
+          homePage = const SalesRepHomePage();
           break;
         case 'trusted_partner':
           // Check business completion and route accordingly
@@ -894,6 +902,9 @@ class NavigationService {
       switch (role?.toLowerCase()) {
         case 'admin':
           homePage = const AdminDashboardScreen();
+          break;
+        case 'sales_rep':
+          homePage = const SalesRepHomePage();
           break;
         case 'trusted_partner':
           // On payment flow routing, also respect business completion

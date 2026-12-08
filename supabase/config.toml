@@ -40,6 +40,11 @@ enabled = true
 verify_jwt = false
 entrypoint = "./functions/scheduled-server-renewal-worker/index.ts"
 
+[functions.scheduled-provider-cancellation-worker]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/scheduled-provider-cancellation-worker/index.ts"
+
 [functions.scheduled-payment-reconciliation-worker]
 enabled = true
 verify_jwt = false
@@ -59,3 +64,8 @@ entrypoint = "./functions/open-local-lekker/index.ts"
 enabled = true
 verify_jwt = true
 entrypoint = "./functions/send-admin-created-tp-email/index.ts"
+
+[functions.referral-redirect]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/referral-redirect/index.ts"

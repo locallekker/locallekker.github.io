@@ -8,6 +8,7 @@ import 'admin_overview_screen.dart';
 import 'admin_members_screen.dart';
 import 'admin_partners_screen.dart';
 import 'admin_promotions_screen.dart';
+import 'admin_sales_reps_screen.dart';
 import 'admin_settings_screen.dart';
 import 'admin_support_inbox_screen.dart';
 import 'widgets/admin_promo_key_dialog.dart';
@@ -31,6 +32,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     'Admin Dashboard',
     'Manage Members',
     'Manage Partners',
+    'Sales Reps',
     'Promotions',
     'Support',
     'Settings',
@@ -40,6 +42,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     const AdminOverviewScreen(),
     const AdminMembersScreen(),
     AdminPartnersScreen(key: _partnersKey),
+    const AdminSalesRepsScreen(),
     const AdminPromotionsScreen(),
     const AdminSupportInboxScreen(),
     const AdminSettingsScreen(),
@@ -133,6 +136,11 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
             icon: Icon(Icons.store_outlined),
             selectedIcon: Icon(Icons.store),
             label: 'Partners',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.badge_outlined),
+            selectedIcon: Icon(Icons.badge),
+            label: 'Reps',
           ),
           const NavigationDestination(
             icon: Icon(Icons.campaign_outlined),

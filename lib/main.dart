@@ -13,6 +13,7 @@ import 'services/deep_link_service.dart';
 import 'services/app_fallback_system.dart';
 import 'services/subscription_service.dart';
 import 'services/cache_service.dart';
+import 'services/referral_service.dart';
 import 'widgets/loading_screen.dart';
 
 void main() async {
@@ -51,6 +52,10 @@ void main() async {
   // Initialize deep link service
   logger.i('Initializing deep link service...');
   DeepLinkService().init();
+
+  // Capture the Play Store install referrer (sales rep QR attribution).
+  // One-shot per install; cheap no-op on every later launch.
+  unawaited(ReferralService().captureInstallReferrer());
 
   // Initialize slower fallback services after the first frame can render.
   logger.i('Initializing app fallback system...');
