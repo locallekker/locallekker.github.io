@@ -53,6 +53,8 @@ supabase/.temp/
 .pub-cache/
 .pub/
 /build/
+/build_agent_local/
+/build_agent_tests/
 /coverage/
 
 # Symbolication related
