@@ -1,5 +1,5 @@
 class MemberTermsContent {
-  static const String termsVersion = 'draft-v2026-11-09';
+  static const String termsVersion = 'v2026-11-09';
   static const String marketingConsentVersion = 'v2026-11-09';
   static const String marketingConsentWording =
       'I would like to receive news about local deals, special offers, new Trusted Partners and membership promotions from Local Lekker Club via my selected channels (Email and/or WhatsApp). I understand that I can unsubscribe at any time.';
@@ -8,7 +8,7 @@ class MemberTermsContent {
 
 MEMBER TERMS AND CONDITIONS
 
-Effective date: To be confirmed
+Effective date: November 9, 2026
 
 These Terms and Conditions apply to the Local Lekker Club website and mobile application.
 
