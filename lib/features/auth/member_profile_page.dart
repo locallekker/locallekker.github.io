@@ -195,7 +195,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
   bool _isSaving = false;
   bool _providerCancellationPending = false;
   bool _isTpMember = false;
-  bool _showDobValidationError = false;
   String? _profilePhotoUrl;
   Uint8List? _profilePhotoBytes;
 
@@ -698,7 +697,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
     if (picked != null && picked != _selectedDate) {
       setState(() {
         _selectedDate = picked;
-        _showDobValidationError = false;
       });
     }
   }
@@ -743,20 +741,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
 
   Future<void> _saveProfile() async {
     if (!_formKey.currentState!.validate()) return;
-
-    if (_selectedDate == null) {
-      setState(() => _showDobValidationError = true);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please complete required field: Date of Birth'),
-          ),
-        );
-      }
-      return;
-    }
-
-    setState(() => _showDobValidationError = false);
 
     try {
       setState(() => _isSaving = true);
@@ -839,11 +823,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
 
         if (field == 'date_of_birth') {
           final actualDate = actual?.split('T').first;
-          if (actualDate == null || actualDate.isEmpty) {
-            // In fallback mode, DOB may be skipped by server-side profile RPC.
-            // Do not fail the entire save if other fields persisted.
-            return;
-          }
           if (actualDate != normalizedExpected) {
             mismatches.add('$field expected "$normalizedExpected" but was "$actual"');
           }
@@ -1025,10 +1004,11 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Date of Birth',
+                      'Date of Birth (optional)',
                       style: TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
+                    const Text('Add your date of birth to use birthday deals.'),
                     Row(
                       children: [
                         Expanded(
@@ -1044,18 +1024,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
                         ),
                       ],
                     ),
-                    if (_showDobValidationError)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Please select your date of birth',
-                          style: TextStyle(
-                            color: Colors.red,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -1063,21 +1031,19 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
               DropdownButtonFormField<String>(
                 initialValue: _selectedGender,
                 decoration: const InputDecoration(
-                  labelText: 'Gender',
+                  labelText: 'Gender (optional)',
                   border: OutlineInputBorder(),
                 ),
                 items: _genders.map((gender) {
                   return DropdownMenuItem(value: gender, child: Text(gender));
                 }).toList(),
                 onChanged: (value) => setState(() => _selectedGender = value),
-                validator: (value) =>
-                    value == null ? 'Please select your gender' : null,
               ),
               const SizedBox(height: 16),
               DropdownButtonFormField<String>(
                 initialValue: _selectedEthnicity,
                 decoration: const InputDecoration(
-                  labelText: 'Ethnicity',
+                  labelText: 'Ethnicity (optional)',
                   border: OutlineInputBorder(),
                 ),
                 items: _ethnicities.map((ethnicity) {
@@ -1088,8 +1054,6 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
                 }).toList(),
                 onChanged: (value) =>
                     setState(() => _selectedEthnicity = value),
-                validator: (value) =>
-                    value == null ? 'Please select your ethnicity' : null,
               ),
               const SizedBox(height: 16),
 
@@ -1141,22 +1105,17 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
               TextFormField(
                 controller: _suburbController,
                 decoration: const InputDecoration(
-                  labelText: 'Suburb',
+                  labelText: 'Suburb (optional)',
                   border: OutlineInputBorder(),
                 ),
-                validator: (value) =>
-                    value?.isEmpty ?? true ? 'Please enter your suburb' : null,
               ),
               const SizedBox(height: 16),
               TextFormField(
                 controller: _streetController,
                 decoration: const InputDecoration(
-                  labelText: 'Street Address',
+                  labelText: 'Street Address (optional)',
                   border: OutlineInputBorder(),
                 ),
-                validator: (value) => value?.isEmpty ?? true
-                    ? 'Please enter your street address'
-                    : null,
               ),
               const SizedBox(height: 16),
 

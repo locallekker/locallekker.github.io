@@ -10,6 +10,7 @@ class DealAuthorization {
   final String authorizationType; // in_store, online
   final String? paymentMethod; // in_app, pos
   final double? amount;
+  final bool requiresPartnerPrice;
   final double? memberEnteredPrice; // member-provided base price for manual deals
   final double? appliedDiscountAmount; // savings applied at request time
   final String? dealType; // snapshot of deal type at request time
@@ -40,6 +41,7 @@ class DealAuthorization {
     required this.authorizationType,
     this.paymentMethod,
     this.amount,
+    this.requiresPartnerPrice = false,
     this.memberEnteredPrice,
     this.appliedDiscountAmount,
     this.dealType,
@@ -105,6 +107,7 @@ class DealAuthorization {
       amount: json['amount'] != null
           ? (json['amount'] as num).toDouble()
           : null,
+      requiresPartnerPrice: json['requires_partner_price'] == true,
         memberEnteredPrice: json['member_entered_price'] != null
           ? (json['member_entered_price'] as num).toDouble()
           : null,

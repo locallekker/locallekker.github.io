@@ -7,14 +7,41 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:local_lekker/features/auth/members_home_page.dart';
 import 'package:local_lekker/features/auth/members_signup_page.dart';
+import 'package:local_lekker/features/auth/member_profile_page.dart';
 import 'package:local_lekker/features/auth/widgets/otp_verification_dialog.dart';
 import 'package:local_lekker/features/member/member_terms_content.dart';
 import 'package:local_lekker/features/member/member_terms_page.dart';
 import 'package:local_lekker/features/payments/payments_feature.dart';
 import 'package:local_lekker/services/navigation_service.dart';
+import 'package:local_lekker/services/deep_link_service.dart';
 import 'package:local_lekker/services/member_activation_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _MemoryAuthStorage extends GotrueAsyncStorage {
+  final _values = <String, String>{};
+
+  @override
+  Future<String?> getItem({required String key}) async => _values[key];
+
+  @override
+  Future<void> setItem({required String key, required String value}) async {
+    _values[key] = value;
+  }
+
+  @override
+  Future<void> removeItem({required String key}) async {
+    _values.remove(key);
+  }
+}
+
+String signupOtpLink(String email, String code) {
+  final encoded = utf8
+      .encode(email)
+      .map((b) => b.toRadixString(16).padLeft(2, '0'))
+      .join();
+  return 'https://locallekker.github.io/signup-otp/#email_hex=$encoded&code=$code';
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -23,8 +50,19 @@ void main() {
   var termsAccepted = false;
   var failTerms = false;
   var failMarketingPreferences = false;
+  var failPasswordUpdate = false;
+  var samePasswordUpdate = false;
+  var failOtpSend = false;
+  var failOtpVerification = false;
+  var rateLimitOtpSend = false;
   var existingMarketingConsent = false;
+  var profileHasOptionalDetails = true;
+  var dropProfileDobUpdate = false;
+  final savedProfileOverrides = <String, dynamic>{};
   var subscriptionStatus = 'pending';
+  var dealCities = <String>['Johannesburg'];
+  var partnerCities = <String>['Cape Town'];
+  var failSignupLocations = false;
   final profile = <String, dynamic>{
     'id': userId,
     'role': 'member',
@@ -68,11 +106,90 @@ void main() {
     await Supabase.initialize(
       url: 'https://promo-test.supabase.co',
       anonKey: 'fixture',
-      authOptions: const FlutterAuthClientOptions(autoRefreshToken: false),
+      authOptions: FlutterAuthClientOptions(
+        autoRefreshToken: false,
+        pkceAsyncStorage: _MemoryAuthStorage(),
+      ),
       httpClient: MockClient((request) async {
         requests.add(request);
         Object? body = <Object>[];
-        if (request.url.path == '/auth/v1/token') {
+        if (request.url.path.endsWith('/guest_business_catalogue') &&
+            request.url.queryParameters['select'] == 'city') {
+          if (failSignupLocations) {
+            return http.Response(
+              jsonEncode({'message': 'Locations unavailable', 'code': 'fixture'}),
+              503,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          body = partnerCities.map((city) => {'city': city}).toList();
+        } else if (request.url.path.endsWith('/trusted_partner_discounts') &&
+            request.url.queryParameters['select'] == 'city') {
+          body = dealCities.map((city) => {'city': city}).toList();
+        } else if (request.url.path == '/auth/v1/otp') {
+          if (rateLimitOtpSend) {
+            return http.Response(
+              jsonEncode({
+                'msg': 'Too many requests',
+                'error_code': 'over_email_send_rate_limit',
+              }),
+              429,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          if (failOtpSend) {
+            return http.Response(
+              jsonEncode({'msg': 'Email service unavailable'}),
+              500,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          body = <String, dynamic>{};
+        } else if (request.url.path == '/auth/v1/user' &&
+            request.method == 'PUT') {
+          if (samePasswordUpdate) {
+            return http.Response(
+              jsonEncode({
+                'msg': 'New password should be different from the old password.',
+                'code': 'same_password',
+              }),
+              422,
+              request: request,
+              headers: {
+                'content-type': 'application/json',
+                'x-supabase-api-version': '2024-01-01',
+              },
+            );
+          }
+          if (failPasswordUpdate) {
+            return http.Response(
+              jsonEncode({'msg': 'Password update failed'}),
+              500,
+              request: request,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          body = {
+            'id': userId,
+            'aud': 'authenticated',
+            'role': 'authenticated',
+            'email': 'promo@example.test',
+            'app_metadata': <String, dynamic>{},
+            'user_metadata': <String, dynamic>{},
+            'created_at': '2026-11-11T00:00:00Z',
+          };
+        } else if (request.url.path == '/auth/v1/verify' &&
+            failOtpVerification) {
+          return http.Response(
+            jsonEncode({'msg': 'Token has expired or is invalid'}),
+            403,
+            request: request,
+            headers: {'content-type': 'application/json'},
+          );
+        } else if (request.url.path == '/auth/v1/token' ||
+            request.url.path == '/auth/v1/verify') {
           body = {
             'access_token': 'eyJhbGciOiJIUzI1NiJ9.$jwtPayload.fixture',
             'refresh_token': 'fixture-refresh',
@@ -111,12 +228,25 @@ void main() {
             'renewal_charge_cents': 9900,
           };
         } else if (request.url.path.endsWith('/profiles')) {
+          if (request.method == 'PATCH') {
+            final updates = jsonDecode(request.body) as Map<String, dynamic>;
+            if (dropProfileDobUpdate) updates.remove('date_of_birth');
+            savedProfileOverrides.addAll(updates);
+          }
           body =
               request.url.queryParameters.containsKey('email') &&
                   !existingMarketingConsent
               ? null
               : {
                   ...profile,
+                  if (!profileHasOptionalDetails) ...{
+                    'street': null,
+                    'suburb': null,
+                    'gender': null,
+                    'ethnicity': null,
+                    'date_of_birth': null,
+                  },
+                  ...savedProfileOverrides,
                   'is_deactivated': existingMarketingConsent,
                   'marketing_email_consent': existingMarketingConsent,
                   'marketing_whatsapp_consent': existingMarketingConsent,
@@ -148,8 +278,19 @@ void main() {
     termsAccepted = false;
     failTerms = false;
     failMarketingPreferences = false;
+    failPasswordUpdate = false;
+    samePasswordUpdate = false;
+    failOtpSend = false;
+    failOtpVerification = false;
+    rateLimitOtpSend = false;
     existingMarketingConsent = false;
+    profileHasOptionalDetails = true;
+    dropProfileDobUpdate = false;
+    savedProfileOverrides.clear();
     subscriptionStatus = 'pending';
+    dealCities = ['Johannesburg'];
+    partnerCities = ['Cape Town'];
+    failSignupLocations = false;
   });
 
   Future<void> pumpUntil(WidgetTester tester, Finder finder) async {
@@ -173,7 +314,6 @@ void main() {
       'Confirm Password': 'Fixture123!',
       'Name': 'Signup',
       'Surname': 'Fixture',
-      'Street Address': '1 Fixture Street',
       'Contact Number': '0820000000',
     }.entries) {
       final field = find.widgetWithText(TextFormField, entry.key);
@@ -183,43 +323,18 @@ void main() {
     }
     FocusManager.instance.primaryFocus?.unfocus();
     await tester.pumpAndSettle();
-
-    await tester.scrollUntilVisible(
-      find.text('Pick Date'),
-      -150,
-      scrollable: find
-          .descendant(
-            of: find.byType(ListView),
-            matching: find.byType(Scrollable),
-          )
-          .first,
-    );
-    await tester.tap(find.text('Pick Date'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Done'));
+    await tester.drag(find.byType(ListView), const Offset(0, 600));
     await tester.pumpAndSettle();
 
     for (final entry in {
-      'Gender': 'Other',
-      'Ethnicity': 'Other',
       'Province': 'Gauteng',
       'City': 'Johannesburg',
-      'Suburb': 'Other (enter manually)',
     }.entries) {
       final field = find.widgetWithText(
         DropdownButtonFormField<String>,
         entry.key,
       );
-      await tester.scrollUntilVisible(
-        field,
-        100,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
+      await tester.ensureVisible(field);
       tester
           .widget<DropdownButton<String>>(
             find.descendant(
@@ -230,9 +345,6 @@ void main() {
           .onChanged!(entry.value);
       await tester.pump();
     }
-    final suburbField = find.widgetWithText(TextFormField, 'Enter Suburb');
-    await tester.ensureVisible(suburbField);
-    await tester.enterText(suburbField, 'Fixture Suburb');
     FocusManager.instance.primaryFocus?.unfocus();
     final terms = find.widgetWithText(
       CheckboxListTile,
@@ -251,6 +363,8 @@ void main() {
           )
           .first,
     );
+    await tester.ensureVisible(find.text('Create Account'));
+    await tester.pumpAndSettle();
   }
 
   Future<void> completeSignupVerification(WidgetTester tester) async {
@@ -269,11 +383,118 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  List<String> signupProvinces(WidgetTester tester) {
+    final field = find.widgetWithText(DropdownButtonFormField<String>, 'Province');
+    final dropdown = tester.widget<DropdownButton<String>>(
+      find.descendant(of: field, matching: find.byType(DropdownButton<String>)),
+    );
+    return dropdown.items!.map((item) => item.value!).toList();
+  }
+
+  DropdownButton<String> signupDropdown(WidgetTester tester, String label) {
+    final field = find.widgetWithText(DropdownButtonFormField<String>, label);
+    return tester.widget<DropdownButton<String>>(
+      find.descendant(of: field, matching: find.byType(DropdownButton<String>)),
+    );
+  }
+
+  testWidgets('signup cities only include active deals in the selected province', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    dealCities = [' johannesburg ', 'JOHANNESBURG', '', 'Unknown town'];
+    partnerCities = ['Cape Town', 'Cape Town', ' pretoria '];
+    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
+    await tester.pumpAndSettle();
+    expect(signupDropdown(tester, 'City').items, isEmpty);
+    expect(signupDropdown(tester, 'City').onChanged, isNull);
+
+    signupDropdown(tester, 'Province').onChanged!('Gauteng');
+    await tester.pump();
+    expect(
+      signupDropdown(tester, 'City').items!.map((item) => item.value),
+      ['Johannesburg', 'Pretoria'],
+    );
+    signupDropdown(tester, 'City').onChanged!('Johannesburg');
+    await tester.pump();
+
+    signupDropdown(tester, 'Province').onChanged!('Western Cape');
+    await tester.pump();
+    expect(
+      signupDropdown(tester, 'City').items!.map((item) => item.value),
+      ['Cape Town'],
+    );
+    expect(signupDropdown(tester, 'City').value, isNull);
+    await closePage(tester);
+  });
+
+  testWidgets('signup lists only provinces represented by active deal cities', (
+    tester,
+  ) async {
+    dealCities = [' johannesburg ', 'JOHANNESBURG', '', 'Unknown town'];
+    partnerCities = ['Cape Town', 'Cape Town'];
+    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
+    await tester.pumpAndSettle();
+    expect(signupProvinces(tester), ['Gauteng', 'Western Cape']);
+    final dealRequest = requests.singleWhere(
+      (r) => r.url.path.endsWith('/trusted_partner_discounts'),
+    );
+    expect(dealRequest.url.queryParameters['is_active'], 'eq.true');
+    expect(
+      requests.any((r) => r.url.path.endsWith('/guest_business_catalogue')),
+      isTrue,
+    );
+    expect(requests.any((r) => r.url.path.endsWith('/businesses')), isFalse);
+    await closePage(tester);
+  });
+
+  testWidgets('signup location failure stays visible and can be retried', (
+    tester,
+  ) async {
+    failSignupLocations = true;
+    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
+    await tester.pumpAndSettle();
+    expect(signupProvinces(tester), isEmpty);
+    expect(find.text('Retry loading provinces'), findsOneWidget);
+    failSignupLocations = false;
+    await tester.ensureVisible(find.text('Retry loading provinces'));
+    await tester.tap(find.text('Retry loading provinces'));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.widgetWithText(DropdownButtonFormField<String>, 'Province'),
+      -150,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(signupProvinces(tester), ['Gauteng', 'Western Cape']);
+    await closePage(tester);
+  });
+
+  testWidgets('signup does not offer inactive regions when no deals are loaded', (
+    tester,
+  ) async {
+    dealCities = [];
+    partnerCities = [];
+    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
+    await tester.pumpAndSettle();
+    expect(signupProvinces(tester), isEmpty);
+    expect(
+      find.text('No provinces with active deals are available yet.'),
+      findsOneWidget,
+    );
+    await closePage(tester);
+  });
+
   testWidgets('signup without marketing selection proceeds without opting in', (
     tester,
   ) async {
     failMarketingPreferences = true;
     await completeSignupForm(tester);
+    for (final field in [
+      'Suburb', 'Enter Suburb', 'Gender', 'Ethnicity', 'Street Address', 'Pick Date',
+    ]) {
+      expect(find.text(field, skipOffstage: false), findsNothing);
+    }
     for (final channel in ['Email', 'WhatsApp']) {
       expect(
         tester
@@ -286,6 +507,14 @@ void main() {
     }
     await completeSignupVerification(tester);
     await pumpUntil(tester, find.byType(PaymentRequiredScreen));
+    final passwordUpdate = requests.singleWhere(
+      (request) =>
+          request.url.path == '/auth/v1/user' && request.method == 'PUT',
+    );
+    expect(
+      (jsonDecode(passwordUpdate.body) as Map<String, dynamic>)['password'],
+      'Fixture123!',
+    );
     expect(
       requests.where(
         (request) =>
@@ -293,6 +522,163 @@ void main() {
       ),
       isEmpty,
     );
+    final savedProfile = requests.firstWhere(
+      (request) => request.url.path.endsWith('/profiles') && request.method == 'POST',
+    );
+    final savedData = jsonDecode(savedProfile.body) as Map<String, dynamic>;
+    for (final field in ['suburb', 'gender', 'ethnicity', 'street', 'date_of_birth']) {
+      expect(savedData.containsKey(field), isFalse);
+    }
+    await closePage(tester);
+  });
+
+  testWidgets('signup sends verification without including the password', (
+    tester,
+  ) async {
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    final otpRequests = requests.where(
+      (request) => request.url.path == '/auth/v1/otp',
+    ).toList();
+    expect(otpRequests, hasLength(1));
+    expect(otpRequests.single.body, isNot(contains('Fixture123!')));
+    final otpData = jsonDecode(otpRequests.single.body) as Map<String, dynamic>;
+    expect(otpData['data'], isNot(contains('suburb')));
+    expect(
+      otpRequests.single.url.queryParameters['redirect_to'],
+      'https://locallekker.github.io/signup-otp/',
+    );
+    expect(find.text('Enter 6-digit OTP'), findsOneWidget);
+    await closePage(tester);
+  });
+
+  testWidgets('signup link fills the matching code and waits for Verify', (
+    tester,
+  ) async {
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    final service = DeepLinkService();
+    service.handleManualLink(signupOtpLink('other@example.com', '111111'));
+    await tester.pump();
+    await tester.pump();
+    final input = find.widgetWithText(TextField, 'Enter 6-digit OTP');
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(
+      tester.widget<TextField>(input).decoration!.errorText,
+      'This link is for a different email address.',
+    );
+
+    service.handleManualLink(signupOtpLink('promo@example.test', '123456'));
+    await tester.pump();
+    expect(tester.widget<TextField>(input).controller!.text, '123456');
+    expect(requests.where((r) => r.url.path == '/auth/v1/verify'), isEmpty);
+
+    await tester.tap(find.text('Verify'));
+    await tester.pumpAndSettle();
+    final verify = requests.singleWhere((r) => r.url.path == '/auth/v1/verify');
+    expect(jsonDecode(verify.body)['token'], '123456');
+    await closePage(tester);
+  });
+
+  testWidgets('expired linked code is rejected and can be resent', (tester) async {
+    failOtpVerification = true;
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    DeepLinkService().handleManualLink(
+      signupOtpLink('promo@example.test', '123456'),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Verify'));
+    await tester.pumpAndSettle();
+    expect(find.text('OTP has expired. Please request a new one.'), findsOneWidget);
+    expect(find.byType(PaymentRequiredScreen), findsNothing);
+    await tester.tap(find.text('Resend OTP'));
+    await tester.pumpAndSettle();
+    final input = find.widgetWithText(TextField, 'Enter 6-digit OTP');
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(requests.where((r) => r.url.path == '/auth/v1/otp'), hasLength(2));
+    await closePage(tester);
+  });
+
+  testWidgets('reopened signup uses the linked code without sending another', (
+    tester,
+  ) async {
+    DeepLinkService().handleManualLink(
+      signupOtpLink('promo@example.test', '654321'),
+    );
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    final input = find.widgetWithText(TextField, 'Enter 6-digit OTP');
+    expect(tester.widget<TextField>(input).controller!.text, '654321');
+    expect(requests.where((r) => r.url.path == '/auth/v1/otp'), isEmpty);
+    expect(requests.where((r) => r.url.path == '/auth/v1/verify'), isEmpty);
+    await tester.tap(find.text('Resend OTP'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
+    expect(requests.where((r) => r.url.path == '/auth/v1/otp'), hasLength(1));
+    await closePage(tester);
+  });
+
+  testWidgets('signup shows send errors and allows retry', (tester) async {
+    failOtpSend = true;
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Email service unavailable'), findsOneWidget);
+    expect(find.text('Send OTP'), findsOneWidget);
+    failOtpSend = false;
+    await tester.tap(find.text('Send OTP'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter 6-digit OTP'), findsOneWidget);
+    await closePage(tester);
+  });
+
+  testWidgets('signup does not continue to payment if password saving fails', (
+    tester,
+  ) async {
+    failPasswordUpdate = true;
+    await completeSignupForm(tester);
+    await completeSignupVerification(tester);
+    expect(find.byType(PaymentRequiredScreen), findsNothing);
+    expect(find.textContaining('password could not be saved'), findsOneWidget);
+    expect(
+      requests.where(
+        (request) => request.url.path.endsWith('/rpc/accept_member_terms'),
+      ),
+      isEmpty,
+    );
+    await closePage(tester);
+  });
+
+  testWidgets('rate-limited signup does not claim a code was sent', (
+    tester,
+  ) async {
+    rateLimitOtpSend = true;
+    await completeSignupForm(tester);
+    await tester.tap(find.text('Create Account'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('rate-limited'), findsOneWidget);
+    expect(find.text('Enter 6-digit OTP'), findsNothing);
+    expect(find.text('Send OTP'), findsOneWidget);
+    rateLimitOtpSend = false;
+    await tester.tap(find.text('Send OTP'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter 6-digit OTP'), findsOneWidget);
+    await closePage(tester);
+  });
+
+  testWidgets('signup continues when the verified password is already set', (
+    tester,
+  ) async {
+    samePasswordUpdate = true;
+    await completeSignupForm(tester);
+    await completeSignupVerification(tester);
+    await pumpUntil(tester, find.byType(PaymentRequiredScreen));
+    expect(termsAccepted, isTrue);
     await closePage(tester);
   });
 
@@ -413,6 +799,7 @@ void main() {
     tester,
   ) async {
     termsAccepted = true;
+    profileHasOptionalDetails = false;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -429,6 +816,107 @@ void main() {
     await tester.tap(find.text('Sign in'));
     await pumpUntil(tester, find.byType(MembersHomePage));
     expect(find.byType(PaymentRequiredScreen), findsNothing);
+    await closePage(tester);
+  });
+
+  testWidgets('members can save their profile without deferred details', (
+    tester,
+  ) async {
+    profileHasOptionalDetails = false;
+    await tester.pumpWidget(const MaterialApp(home: MemberProfilePage()));
+    await pumpUntil(tester, find.byType(ListView));
+    final save = find.text('Save Profile Changes');
+    await tester.scrollUntilVisible(
+      save,
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(savedProfileOverrides.containsKey('date_of_birth'), isFalse);
+    expect(savedProfileOverrides.containsKey('gender'), isFalse);
+    expect(savedProfileOverrides.containsKey('ethnicity'), isFalse);
+    expect(savedProfileOverrides['street'], '');
+    expect(savedProfileOverrides['suburb'], '');
+    await closePage(tester);
+  });
+
+  testWidgets('members can add the deferred fields in their profile', (
+    tester,
+  ) async {
+    profileHasOptionalDetails = false;
+    await tester.pumpWidget(const MaterialApp(home: MemberProfilePage()));
+    await pumpUntil(tester, find.byType(ListView));
+    final suburb = find.widgetWithText(TextFormField, 'Suburb (optional)');
+    await tester.scrollUntilVisible(
+      suburb,
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    await tester.enterText(suburb, 'New Suburb');
+    await tester.scrollUntilVisible(
+      find.text('Date of Birth (optional)'),
+      -200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    await tester.ensureVisible(find.text('Pick Date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Pick Date'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    for (final entry in {
+      'Gender (optional)': 'Other',
+      'Ethnicity (optional)': 'Other',
+    }.entries) {
+      final field = find.widgetWithText(DropdownButtonFormField<String>, entry.key);
+      await tester.ensureVisible(field);
+      tester.widget<DropdownButton<String>>(
+        find.descendant(of: field, matching: find.byType(DropdownButton<String>)),
+      ).onChanged!(entry.value);
+      await tester.pump();
+    }
+    final street = find.widgetWithText(TextFormField, 'Street Address (optional)');
+    await tester.scrollUntilVisible(
+      street,
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    await tester.enterText(street, '1 Fixture Street');
+    final save = find.text('Save Profile Changes');
+    await tester.scrollUntilVisible(
+      save,
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ).first,
+    );
+    dropProfileDobUpdate = true;
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Some profile fields did not persist'), findsOneWidget);
+    expect(savedProfileOverrides.containsKey('date_of_birth'), isFalse);
+    dropProfileDobUpdate = false;
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(savedProfileOverrides['gender'], 'Other');
+    expect(savedProfileOverrides['ethnicity'], 'Other');
+    expect(savedProfileOverrides['street'], '1 Fixture Street');
+    expect(savedProfileOverrides['suburb'], 'New Suburb');
+    expect(savedProfileOverrides['date_of_birth'], isNotNull);
     await closePage(tester);
   });
 

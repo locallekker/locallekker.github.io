@@ -315,11 +315,25 @@ class _DealAuthorizationDashboardState
           .single();
 
       final paymentMethod = dealData['payment_method'] as String?;
+      double? partnerUnitPrice;
+      if (dealData['requires_partner_price'] == true) {
+        if (!mounted) return;
+        final snapshot = dealData['deal_snapshot'];
+        final details = snapshot is Map ? snapshot['custom_data'] : null;
+        partnerUnitPrice = await _promptPartnerPrice(
+          isWeightBased: snapshot is Map && snapshot['is_weight_based'] == true,
+          minimumSpend: details is Map
+              ? (details['minimum_spend'] as num?)?.toDouble()
+              : null,
+        );
+        if (partnerUnitPrice == null || !mounted) return;
+      }
 
       // Approve the deal first
       await _dealService.approveDealAuthorization(
         dealId: dealId,
         trustedPartnerId: user.id,
+        partnerUnitPrice: partnerUnitPrice,
       );
 
       if (!mounted) return;
@@ -389,10 +403,12 @@ class _DealAuthorizationDashboardState
       }
     } catch (e) {
       if (mounted) {
-        final errorMsg = e.toString().contains('502') ||
-                e.toString().contains('Bad Gateway')
-            ? 'Server temporarily unavailable. Please try again in a moment.'
-            : 'Failed to approve authorization. Please try again.';
+        final error = e.toString();
+        final errorMsg = error.contains('A free deal cannot be paid in the app')
+            ? 'A free deal cannot be paid in the app. Ask the member to request in-store payment instead.'
+            : error.contains('502') || error.contains('Bad Gateway')
+                ? 'Server temporarily unavailable. Please try again in a moment.'
+                : 'Failed to approve authorization. Please try again.';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(errorMsg),
@@ -402,6 +418,67 @@ class _DealAuthorizationDashboardState
           ),
         );
       }
+    }
+  }
+
+  Future<double?> _promptPartnerPrice({
+    required bool isWeightBased,
+    double? minimumSpend,
+  }) async {
+    final controller = TextEditingController();
+    String? error;
+    try {
+      return await showDialog<double>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Confirm deal price'),
+            content: TextField(
+              controller: controller,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: minimumSpend != null
+                    ? 'Total qualifying purchase'
+                    : isWeightBased
+                        ? 'Price per kg before discount'
+                        : 'Price per item before discount',
+                prefixText: 'R ',
+                helperText: minimumSpend == null
+                    ? null
+                    : 'Minimum spend: R${minimumSpend.toStringAsFixed(2)}',
+                errorText: error,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  final price = double.tryParse(controller.text.trim());
+                  if (price == null || !price.isFinite || price <= 0 ||
+                      price > 100000 ||
+                      (price * 100 - (price * 100).round()).abs() > 0.000001) {
+                    setDialogState(() => error = 'Enter a valid price with at most two decimal places.');
+                    return;
+                  }
+                  if (minimumSpend != null && price < minimumSpend) {
+                    setDialogState(() => error =
+                        'The purchase must meet the minimum spend.');
+                    return;
+                  }
+                  Navigator.pop(dialogContext, price);
+                },
+                child: const Text('Approve'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -1390,7 +1467,9 @@ class _DealAuthorizationDashboardState
                 const Icon(Icons.payment, size: 16, color: Colors.grey),
                 const SizedBox(width: 4),
                 Text(
-                  'R${auth.amount?.toStringAsFixed(2) ?? 'N/A'}',
+                  auth.requiresPartnerPrice && auth.amount == null
+                      ? 'Price to confirm'
+                      : 'R${auth.amount?.toStringAsFixed(2) ?? 'N/A'}',
                   style: const TextStyle(fontWeight: FontWeight.w500),
                 ),
                 const SizedBox(width: 16),
@@ -1512,6 +1591,9 @@ class _DealAuthorizationDashboardState
     if (paymentCompleted) {
       // Payment completed - show success message with payment method
       final bool isPOS = auth.paymentMethod == 'pos';
+      final receiptAvailable = _receipts.any(
+        (receipt) => receipt['deal_authorization_id'] == auth.id,
+      );
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Row(
@@ -1520,9 +1602,11 @@ class _DealAuthorizationDashboardState
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                isPOS
-                    ? 'Payment completed. Receipt generated and issued to member.'
-                    : 'In-app payment received. Receipt generated automatically.',
+                receiptAvailable
+                    ? (isPOS
+                        ? 'Payment completed. Receipt generated and issued to member.'
+                        : 'In-app payment received. Receipt generated automatically.')
+                    : 'Payment completed. Receipt not available yet.',
                 style: TextStyle(
                   color: Colors.green.shade700,
                   fontWeight: FontWeight.w500,

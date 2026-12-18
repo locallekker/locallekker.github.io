@@ -31,31 +31,11 @@ class NavigationService {
 
     String readValue(String key) => (profile[key] as String?)?.trim() ?? '';
 
-    final createdAtRaw = profile['created_at'];
-    final isLegacyProfile = createdAtRaw is String && (() {
-      try {
-        final createdAt = DateTime.parse(createdAtRaw);
-        return createdAt.isBefore(DateTime(2025, 9, 24));
-      } catch (_) {
-        return false;
-      }
-    })();
-
-    final coreFieldsComplete = readValue('name').isNotEmpty &&
+    return readValue('name').isNotEmpty &&
         readValue('surname').isNotEmpty &&
-        readValue('street').isNotEmpty &&
-        readValue('suburb').isNotEmpty &&
         readValue('city').isNotEmpty &&
         readValue('province').isNotEmpty &&
         readValue('contact').isNotEmpty;
-
-    if (!coreFieldsComplete) return false;
-
-    if (isLegacyProfile) return true;
-
-    return readValue('gender').isNotEmpty &&
-        readValue('ethnicity').isNotEmpty &&
-        readValue('date_of_birth').isNotEmpty;
   }
 
   Future<Map<String, dynamic>?> _getMemberProfile(String userId) async {

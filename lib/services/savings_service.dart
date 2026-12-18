@@ -36,6 +36,8 @@ class SavingsService {
               quantity,
               discount_id,
               bill_data,
+              applied_discount_amount,
+              deal_snapshot,
               trusted_partner_discounts (
                 is_weight_based,
                 is_bill_discount,
@@ -47,6 +49,35 @@ class SavingsService {
             )
           ''')
           .eq('member_id', userId);
+
+      final qrRedemptions = await SupabaseService.instance.client
+          .from('deal_authorizations')
+          .select('''
+            id, amount, payment_method, quantity, discount_id, business_id,
+            bill_data, applied_discount_amount, deal_snapshot,
+            trusted_partner_discounts (
+              is_weight_based, is_bill_discount, bill_discount_data,
+              percentage, fixed_amount, item_price
+            )
+          ''')
+          .eq('member_id', userId)
+          .eq('status', 'completed')
+          .eq('bill_data->>source', 'partner_qr');
+
+      final receiptAuthorizationIds = <String>{};
+      final receipts = [
+        for (final receipt in response)
+          if (receipt['deal_authorization_id'] is! String ||
+              receiptAuthorizationIds.add(receipt['deal_authorization_id'] as String))
+            receipt,
+        for (final redemption in qrRedemptions)
+          if (!receiptAuthorizationIds.contains(redemption['id']))
+            {
+              'id': redemption['id'],
+              'business_id': redemption['business_id'],
+              'deal_authorizations': redemption,
+            },
+      ];
 
       _logger.i('📊 Deal receipts response: ${response.length} receipts found');
       if (response.isNotEmpty) {
@@ -61,10 +92,10 @@ class SavingsService {
           0; // Sum of what user actually paid (final_amount for bills)
         double totalInAppPayments = 0;
         double totalPosPayments = 0;
-      int totalDeals = response.length;
+      int totalDeals = receipts.length;
       Map<String, int> partnerCounts = {};
 
-      for (var receipt in response) {
+      for (var receipt in receipts) {
         _logger.d('Processing receipt: ${receipt['id']}');
 
         final authorization = receipt['deal_authorizations'];
@@ -78,9 +109,42 @@ class SavingsService {
 
           _logger.d('  Deal amount: $dealAmount');
 
-          final discount = authorization['trusted_partner_discounts'];
+          final snapshot = authorization['deal_snapshot'];
+          final discount = snapshot is Map &&
+                  snapshot.containsKey('item_price') &&
+                  snapshot.containsKey('is_weight_based') &&
+                  snapshot.containsKey('is_bill_discount')
+              ? snapshot
+              : authorization['trusted_partner_discounts'];
+          final billData = authorization['bill_data'];
+          final storedSavings = authorization['applied_discount_amount'];
 
-          if (discount != null && dealAmount > 0) {
+          if (billData is Map &&
+              billData['original_bill_amount'] is num &&
+              billData['discount_amount'] is num &&
+              billData['final_amount'] is num &&
+              (billData['tip_amount'] == null || billData['tip_amount'] is num)) {
+            final original = (billData['original_bill_amount'] as num).toDouble();
+            final saved = (billData['discount_amount'] as num).toDouble();
+            final tip = (billData['tip_amount'] as num?)?.toDouble() ?? 0;
+            final paid = (billData['final_amount'] as num).toDouble();
+            if (original < 0 || saved < 0 || tip < 0 || paid < 0) {
+              throw const FormatException('Stored deal totals cannot be negative.');
+            }
+            totalSpent += original;
+            totalSaved += saved;
+            totalTips += tip;
+            totalPaid += paid;
+            methodPaymentAmount = paid;
+            hasMethodPaymentAmount = true;
+          } else if (storedSavings is num && storedSavings >= 0 && dealAmount >= 0) {
+            final saved = storedSavings.toDouble();
+            totalSpent += dealAmount + saved;
+            totalSaved += saved;
+            totalPaid += dealAmount;
+            methodPaymentAmount = dealAmount;
+            hasMethodPaymentAmount = true;
+          } else if (discount != null && dealAmount > 0) {
             // Check if this is a bill discount deal
             final isBillDiscount = discount['is_bill_discount'] == true;
 
@@ -298,15 +362,15 @@ class SavingsService {
               }
             }
 
-            if (hasMethodPaymentAmount) {
-              if (paymentMethod == 'in_app') {
-                totalInAppPayments += methodPaymentAmount;
-              } else if (paymentMethod == 'pos') {
-                totalPosPayments += methodPaymentAmount;
-              }
-            }
           } else {
             _logger.w('  ⚠️ Missing discount data or zero amount');
+          }
+          if (hasMethodPaymentAmount) {
+            if (paymentMethod == 'in_app') {
+              totalInAppPayments += methodPaymentAmount;
+            } else if (paymentMethod == 'pos') {
+              totalPosPayments += methodPaymentAmount;
+            }
           }
         } else {
           _logger.w('  ⚠️ No authorization data for receipt');

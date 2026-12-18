@@ -36,6 +36,7 @@ class _Field {
   final String label;
   final bool money;
   final bool integer;
+  final bool decimal;
   final bool multiline;
   final String? hint;
 
@@ -44,11 +45,12 @@ class _Field {
     this.label, {
     this.money = false,
     this.integer = false,
+    this.decimal = false,
     this.multiline = false,
     this.hint,
   });
 
-  bool get numeric => money || integer;
+  bool get numeric => money || integer || decimal;
 }
 
 class _RestaurantDealDialogState extends State<RestaurantDealDialog> {
@@ -57,7 +59,7 @@ class _RestaurantDealDialogState extends State<RestaurantDealDialog> {
 
   static const Map<RestaurantDealType, List<_Field>> _fields = {
     RestaurantDealType.foodPercent: [
-      _Field('percentage', '% off food', integer: true),
+      _Field('percentage', '% off food', decimal: true),
       _Field('excluded_label', 'Not included', hint: 'e.g. drinks'),
     ],
     RestaurantDealType.bogo: [
@@ -79,7 +81,7 @@ class _RestaurantDealDialogState extends State<RestaurantDealDialog> {
       _Field('max_free', 'Max free per bill (0 = no limit)', integer: true),
     ],
     RestaurantDealType.happyHour: [
-      _Field('percentage', '% off', integer: true),
+      _Field('percentage', '% off', decimal: true),
       _Field('item_label', 'Which items', hint: 'e.g. cocktails and draught'),
     ],
     RestaurantDealType.freeItem: [
@@ -91,12 +93,12 @@ class _RestaurantDealDialogState extends State<RestaurantDealDialog> {
     ],
     RestaurantDealType.group: [
       _Field('min_party_size', 'Minimum people at the table', integer: true),
-      _Field('percentage', '% off the bill', integer: true),
+      _Field('percentage', '% off the bill', decimal: true),
     ],
     RestaurantDealType.birthday: [
       _Field('free_item_name', 'Birthday treat', hint: 'e.g. dessert and a drink'),
       _Field('free_item_value', 'Treat value', money: true),
-      _Field('percentage', '% off the bill', integer: true),
+      _Field('percentage', '% off the bill', decimal: true),
       _Field('window_days', 'Days before/after birthday', integer: true),
     ],
   };
@@ -582,12 +584,12 @@ class _RestaurantDealDialogState extends State<RestaurantDealDialog> {
         controller: _controllers[field.key],
         onChanged: (_) => setState(() {}),
         maxLines: field.multiline ? 3 : 1,
-        keyboardType: field.money
+        keyboardType: field.money || field.decimal
             ? const TextInputType.numberWithOptions(decimal: true)
             : field.integer
             ? TextInputType.number
             : TextInputType.text,
-        inputFormatters: field.money
+        inputFormatters: field.money || field.decimal
             ? [FilteringTextInputFormatter.allow(RegExp(r'^\d{0,6}([.,]\d{0,2})?'))]
             : field.integer
             ? [FilteringTextInputFormatter.digitsOnly]

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/deal_categories.dart';
+import '../../core/utils/deal_pricing.dart';
 import '../../models/discount.dart';
 import '../../models/deal_schedule.dart';
 import '../../models/restaurant_deal.dart';
@@ -26,11 +27,13 @@ import 'discount_management_page.dart';
 class DealSelectionPage extends StatefulWidget {
   final bool isAdminMode;
   final String? cityFilter;
+  final String? initialDealId;
 
   const DealSelectionPage({
     super.key,
     this.isAdminMode = false,
     this.cityFilter,
+    this.initialDealId,
   });
 
   @override
@@ -51,6 +54,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
   final Map<String, bool> _expandedPartners =
       {}; // Track which partners are expanded
   bool _isLoading = true;
+  bool _initialDealOpened = false;
   final Map<String, int> _quantities =
       {}; // Track quantity for each deal (items or grams)
   String _searchQuery = '';
@@ -93,7 +97,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
   void initState() {
     super.initState();
     _selectedCityFilter = widget.cityFilter;
-    _loadAvailableDeals();
+    _loadAvailableDeals(forceRefresh: widget.initialDealId != null);
     _loadAvailableCities();
   }
 
@@ -297,6 +301,24 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
 
       // Apply filters after loading
       _applyFilters();
+      if (widget.initialDealId != null && !_initialDealOpened) {
+        _initialDealOpened = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          final matches = availableDeals.where(
+            (deal) => deal['id'] == widget.initialDealId,
+          );
+          if (matches.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('This deal is no longer available. Please choose another deal.'),
+              ),
+            );
+            return;
+          }
+          _requestDealAuthorization(matches.first);
+        });
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1260,42 +1282,46 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
 
   Widget _buildEmptyState() {
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(
-            _showTrustedPartners
-                ? Icons.business_outlined
-                : Icons.local_offer_outlined,
-            size: 64,
-            color: Colors.grey.shade400,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            _showTrustedPartners ? 'No partners found' : 'No deals available',
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-              color: Colors.grey,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _showTrustedPartners
+                  ? Icons.business_outlined
+                  : Icons.local_offer_outlined,
+              size: 64,
+              color: Colors.grey.shade400,
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _searchQuery.isNotEmpty ||
-                    _selectedPartnerDealCategory != null ||
-                    _selectedDealCategory != null
-                ? 'Try adjusting your filters'
-                : 'Check back later for new deals from trusted partners',
-            style: const TextStyle(color: Colors.grey),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton.icon(
-            onPressed: _loadAvailableDeals,
-            icon: const Icon(Icons.refresh),
-            label: const Text('Refresh'),
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              _showTrustedPartners ? 'No partners found' : 'No deals available',
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _searchQuery.isNotEmpty ||
+                      _selectedPartnerDealCategory != null ||
+                      _selectedDealCategory != null ||
+                      _selectedDealType != null
+                  ? 'Try adjusting your filters'
+                  : 'Check back later for new deals from trusted partners',
+              style: const TextStyle(color: Colors.grey),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            ElevatedButton.icon(
+              onPressed: _loadAvailableDeals,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Refresh'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1378,9 +1404,10 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
   Widget _buildDealCardContent(Map<String, dynamic> deal) {
     final dealName = deal['name'] ?? 'Unnamed Deal';
     final dealDescription = deal['description'] ?? '';
-    final discount = deal['discount'] ?? 0.0;
     final isBillDiscount = (deal['is_bill_discount'] as bool?) ?? false;
-    final isPercentItem = (deal['is_percent_item'] as bool?) ?? false;
+    final isPercentItem = ((deal['is_percent_item'] as bool?) == true ||
+        deal['deal_type'] == 'percent_item') &&
+        deal['requires_manual_price'] == true;
     final isWeightBased = (deal['is_weight_based'] as bool?) ?? false;
     final itemPrice = (deal['item_price'] as num?)?.toDouble() ?? 0.0;
     final fixedAmount = (deal['fixed_amount'] as num?)?.toDouble() ?? 0.0;
@@ -1391,19 +1418,12 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
     final isWebsiteRedirect = _isWebsiteRedirect(deal);
     final isBookingRedirect = _isBookingRedirect(deal);
 
-    // Calculate deal price and savings
-    double dealPrice;
-    double savings;
-    if (fixedAmount > 0) {
-      dealPrice = itemPrice - fixedAmount;
-      savings = fixedAmount;
-    } else if (percentage > 0) {
-      dealPrice = itemPrice * (1 - percentage / 100);
-      savings = itemPrice - dealPrice;
-    } else {
-      dealPrice = itemPrice;
-      savings = 0.0;
-    }
+    final pricing = Discount.fromJson(deal);
+    final regularPrice = pricing.isBuyGet ? pricing.buyGetRegularPrice : itemPrice;
+    final isBillPercentage =
+        (deal['bill_discount_data'] as Map<String, dynamic>?)?['isPercentage'] == true;
+    final dealPrice = pricing.dealPrice;
+    final savings = pricing.savings;
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1497,8 +1517,8 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                       Icon(Icons.discount, size: 14, color: _kBrandGreen),
                       const SizedBox(width: 4),
                       Text(
-                        discount > 0
-                            ? '${discount.toStringAsFixed(0)}% off bill'
+                        isBillPercentage
+                            ? '${formatPercentage(percentage)}% off bill'
                             : 'R${fixedAmount.toStringAsFixed(2)} off bill',
                         style: TextStyle(
                           fontSize: 12,
@@ -1523,9 +1543,20 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                           color: _kBrandBlue,
                         ),
                       ),
-                    if (isPercentItem) ...[
+                    if (pricing.isQualifyingGift) ...[
                       Text(
-                        'Member enters price',
+                        pricing.qualifyingGiftPriceDisplay,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: _kAccentGreen,
+                        ),
+                      ),
+                      if (pricing.requiresPartnerPrice && pricing.minimumSpend != null)
+                        const Text('Partner confirms price'),
+                    ] else if (isPercentItem) ...[
+                      Text(
+                        'Partner confirms price',
                         style: TextStyle(
                           fontSize: 10,
                           fontStyle: FontStyle.italic,
@@ -1542,7 +1573,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
-                          '${discount.toStringAsFixed(0)}% OFF',
+                          '${formatPercentage(percentage)}% OFF',
                           style: const TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
@@ -1551,10 +1582,10 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                         ),
                       ),
                     ] else ...[
-                      Text(
+                      if (!pricing.isBuyGet && savings > 0) Text(
                         isWeightBased
-                            ? 'R${itemPrice.toStringAsFixed(2)}/kg'
-                            : 'R${itemPrice.toStringAsFixed(2)}',
+                            ? 'R${regularPrice.toStringAsFixed(2)}/kg'
+                            : 'R${regularPrice.toStringAsFixed(2)}',
                         style: TextStyle(
                           fontSize: 11,
                           decoration: TextDecoration.lineThrough,
@@ -1571,7 +1602,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                           color: _kAccentGreen,
                         ),
                       ),
-                      Container(
+                      if (savings > 0) Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
                           vertical: 2,
@@ -1581,9 +1612,11 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                           borderRadius: BorderRadius.circular(4),
                         ),
                         child: Text(
-                          isWeightBased
-                              ? 'Save R${savings.toStringAsFixed(2)}/kg'
-                              : 'Save R${savings.toStringAsFixed(2)}',
+                          fixedAmount > 0 && !pricing.isBuyGet
+                              ? 'R${fixedAmount.toStringAsFixed(2)} off${isWeightBased ? '/kg' : ''}'
+                              : isWeightBased
+                                  ? 'Save R${savings.toStringAsFixed(2)}/kg'
+                                  : 'Save R${savings.toStringAsFixed(2)}',
                           style: const TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.bold,
@@ -2200,7 +2233,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                     Expanded(
                       child: Text(
                         discount.billDiscountData?['isPercentage'] == true
-                            ? '${discount.percentage.toStringAsFixed(0)}% off bill'
+                            ? '${discount.percentageDisplay}% off bill'
                             : 'R${discount.fixedAmount?.toStringAsFixed(2)} off bill',
                         style: const TextStyle(
                           fontSize: 14,
@@ -2343,8 +2376,8 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                             Icon(Icons.discount, size: 14, color: _kBrandGreen),
                             const SizedBox(width: 4),
                             Text(
-                              discount.percentage > 0
-                                  ? '${discount.percentage.toStringAsFixed(0)}% off bill'
+                              discount.billDiscountData?['isPercentage'] == true
+                                  ? '${discount.percentageDisplay}% off bill'
                                   : 'R${discount.fixedAmount?.toStringAsFixed(2)} off bill',
                               style: TextStyle(
                                 fontSize: 12,
@@ -2368,9 +2401,19 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                               color: _kBrandBlue,
                             ),
                           ),
-                          if (discount.isPercentItem) ...[
+                          if (discount.isQualifyingGift) ...[
                             Text(
-                              'Member enters price',
+                              discount.qualifyingGiftPriceDisplay,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: _kAccentGreen,
+                              ),
+                            ),
+                            if (discount.requiresPartnerPrice && discount.minimumSpend != null)
+                              const Text('Partner confirms price'),
+                          ] else if (discount.requiresPartnerPrice) ...[
+                            Text(
+                              'Partner confirms price',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontStyle: FontStyle.italic,
@@ -2387,7 +2430,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                '${discount.percentage.toStringAsFixed(0)}% OFF',
+                                '${discount.percentageDisplay}% OFF',
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -2396,7 +2439,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                               ),
                             ),
                           ] else ...[
-                            Text(
+                            if (!discount.isBuyGet && discount.savings > 0) Text(
                               discount.isWeightBased
                                   ? 'R${discount.itemPrice.toStringAsFixed(2)}/kg'
                                   : 'R${discount.itemPrice.toStringAsFixed(2)}',
@@ -2416,7 +2459,7 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                                 color: _kAccentGreen,
                               ),
                             ),
-                            Container(
+                            if (discount.savings > 0) Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
                                 vertical: 2,
@@ -2426,9 +2469,13 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
                                 borderRadius: BorderRadius.circular(4),
                               ),
                               child: Text(
-                                discount.isWeightBased
-                                    ? 'Save R${discount.savings.toStringAsFixed(2)}/kg'
-                                    : 'Save R${discount.savings.toStringAsFixed(2)}',
+                                discount.fixedAmount != null &&
+                                        discount.fixedAmount! > 0 &&
+                                        !discount.isBuyGet
+                                    ? 'R${discount.fixedAmount!.toStringAsFixed(2)} off${discount.isWeightBased ? '/kg' : ''}'
+                                    : discount.isWeightBased
+                                        ? 'Save R${discount.savings.toStringAsFixed(2)}/kg'
+                                        : 'Save R${discount.savings.toStringAsFixed(2)}',
                                 style: const TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -2710,9 +2757,18 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
     });
   }
 
+  double _tipAmount(double afterDiscount) {
+    if (!_addTip) return 0;
+    final value = double.tryParse(_tipController.text) ?? 0;
+    return _tipIsPercentage
+        ? percentageSavings(afterDiscount, value)
+        : quantityPrice(value, quantity: 1);
+  }
+
   double _calculateTotal() {
     // Get bill amount
-    final billAmount = double.tryParse(_billAmountController.text) ?? 0.0;
+    final billAmount =
+        (double.tryParse(_billAmountController.text) ?? 0.0).clamp(0.0, double.infinity);
     if (billAmount <= 0) return 0.0;
 
     // Calculate total excluded items
@@ -2726,16 +2782,19 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
     }
 
     // Calculate bill after exclusions (for discount calculation)
-    final billAfterExclusions = billAmount - totalExcluded;
+    final billAfterExclusions = (billAmount - totalExcluded).clamp(0.0, billAmount);
 
     // Apply discount ONLY to the non-excluded amount
     double discountAmount = 0.0;
     final billDiscountData = widget.discount.billDiscountData;
     if (billDiscountData?['isPercentage'] == true) {
       final percentage = widget.discount.percentage;
-      discountAmount = billAfterExclusions * (percentage / 100);
+      discountAmount = percentageSavings(
+        billAfterExclusions,
+        percentage.clamp(0, 100).toDouble(),
+      );
     } else {
-      discountAmount = widget.discount.fixedAmount ?? 0.0;
+      discountAmount = (widget.discount.fixedAmount ?? 0.0).clamp(0.0, billAfterExclusions);
     }
 
     final billAfterDiscount = billAfterExclusions - discountAmount;
@@ -2743,26 +2802,24 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
     // Add back the excluded items to the final total
     final totalWithExcludedItems = billAfterDiscount + totalExcluded;
 
-    // Apply tip
-    if (_addTip) {
-      final tipValue = double.tryParse(_tipController.text) ?? 0.0;
-      if (_tipIsPercentage) {
-        // Tip percentage on the total including excluded items
-        return totalWithExcludedItems +
-            (totalWithExcludedItems * (tipValue / 100));
-      } else {
-        // Tip amount added to total
-        return totalWithExcludedItems + tipValue;
-      }
-    }
-
-    return totalWithExcludedItems;
+    return totalWithExcludedItems + _tipAmount(totalWithExcludedItems);
   }
 
   @override
   Widget build(BuildContext context) {
     final filteredExclusions = _getFilteredExclusions();
-    final billAmount = double.tryParse(_billAmountController.text) ?? 0.0;
+    final billText = _billAmountController.text.trim();
+    final parsedBill = double.tryParse(billText);
+    final invalidBill = billText.isNotEmpty &&
+        (parsedBill == null ||
+            !parsedBill.isFinite ||
+            parsedBill < 0 ||
+            (parsedBill * 100 - (parsedBill * 100).round()).abs() > 0.000001);
+    final billAmount = invalidBill ? 0.0 : (parsedBill ?? 0.0);
+    final tipText = _tipController.text.trim();
+    final parsedTip = double.tryParse(tipText);
+    final invalidTip = _addTip && tipText.isNotEmpty &&
+        (parsedTip == null || !parsedTip.isFinite || parsedTip < 0);
 
     // Calculate breakdown
     double totalExcluded = 0.0;
@@ -2773,15 +2830,18 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
       totalExcluded += quantity * amount;
     }
 
-    final billAfterExclusions = billAmount - totalExcluded;
+    final billAfterExclusions = (billAmount - totalExcluded).clamp(0.0, billAmount);
 
     double discountAmount = 0.0;
     final billDiscountData = widget.discount.billDiscountData;
     if (billDiscountData?['isPercentage'] == true) {
       final percentage = widget.discount.percentage;
-      discountAmount = billAfterExclusions * (percentage / 100);
+      discountAmount = percentageSavings(
+        billAfterExclusions,
+        percentage.clamp(0, 100).toDouble(),
+      );
     } else {
-      discountAmount = widget.discount.fixedAmount ?? 0.0;
+      discountAmount = (widget.discount.fixedAmount ?? 0.0).clamp(0.0, billAfterExclusions);
     }
 
     return Dialog(
@@ -2853,7 +2913,7 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
                     Expanded(
                       child: Text(
                         billDiscountData?['isPercentage'] == true
-                            ? '${widget.discount.percentage.toStringAsFixed(0)}% off your bill'
+                            ? '${widget.discount.percentageDisplay}% off your bill'
                             : 'R${widget.discount.fixedAmount?.toStringAsFixed(2)} off your bill',
                         style: const TextStyle(
                           fontSize: 14,
@@ -2879,6 +2939,9 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
                 decoration: InputDecoration(
                   hintText: 'Enter your bill amount',
                   prefixText: 'R ',
+                  errorText: invalidBill
+                      ? 'Enter a valid amount with at most two decimal places.'
+                      : null,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(8),
                   ),
@@ -3079,6 +3142,7 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
                         : 'Enter tip amount',
                     prefixText: _tipIsPercentage ? '' : 'R ',
                     suffixText: _tipIsPercentage ? '%' : '',
+                    errorText: invalidTip ? 'Enter a valid tip.' : null,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(8),
                     ),
@@ -3089,7 +3153,14 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
               ],
 
               // Breakdown
-              if (billAmount > 0) ...[
+              if (totalExcluded > billAmount && billAmount > 0) ...[
+                const Text(
+                  'Excluded items cannot exceed the bill amount.',
+                  style: TextStyle(color: Colors.red),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (billAmount > 0 && totalExcluded <= billAmount && !invalidTip) ...[
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -3127,13 +3198,9 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
                       if (_addTip && _tipController.text.isNotEmpty) ...[
                         Builder(
                           builder: (context) {
-                            final tipValue =
-                                double.tryParse(_tipController.text) ?? 0.0;
                             final billAfterDiscount =
-                                billAfterExclusions - discountAmount;
-                            final tipAmount = _tipIsPercentage
-                                ? billAfterDiscount * (tipValue / 100)
-                                : tipValue;
+                                billAmount - discountAmount;
+                            final tipAmount = _tipAmount(billAfterDiscount);
                             return _buildBreakdownRow(
                               'Tip',
                               '+R${tipAmount.toStringAsFixed(2)}',
@@ -3149,7 +3216,7 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
               ],
 
               // Total Bill
-              Container(
+              if (totalExcluded <= billAmount && !invalidBill && !invalidTip) Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: _kBrandBlue.withOpacity(0.08),
@@ -3187,7 +3254,10 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: billAmount > 0
+                  onPressed: billAmount > 0 &&
+                          totalExcluded <= billAmount &&
+                          !invalidBill &&
+                          !invalidTip
                       ? () async {
                           try {
                             final supabaseService = SupabaseService.instance;
@@ -3255,18 +3325,7 @@ class _BillDiscountDialogState extends State<BillDiscountDialog> {
                             final totalAmount = _calculateTotal();
 
                             // Calculate tip amount
-                            double tipAmount = 0.0;
-                            if (_addTip) {
-                              final tipValue =
-                                  double.tryParse(_tipController.text) ?? 0.0;
-                              final tipBase =
-                                  billAmount - totalExcluded - discountAmount;
-                              if (_tipIsPercentage) {
-                                tipAmount = tipBase * (tipValue / 100);
-                              } else {
-                                tipAmount = tipValue;
-                              }
-                            }
+                            final tipAmount = _tipAmount(billAmount - discountAmount);
 
                             // Create the authorization request with detailed bill data
                             final canRequest = await MemberActivationService()

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../core/utils/deal_pricing.dart';
 import '../../models/discount.dart';
 import '../../models/deal_schedule.dart';
 import '../../services/deal_authorization_service.dart';
@@ -268,18 +269,12 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
 
   void _showItemDealDialog(BuildContext context, Discount discount) {
     unawaited(AdminEngagementService().recordDealOpen(discount.id));
+    final isPartnerPriced = discount.requiresPartnerPrice;
     int quantity = discount.isWeightBased ? 100 : 1;
-    double totalPrice = discount.isWeightBased
-        ? (discount.dealPrice * quantity) / 1000
-        : discount.dealPrice * quantity;
-    double totalSavings = discount.isWeightBased
-        ? (discount.savings * quantity) / 1000
-        : discount.savings * quantity;
+    final initialQuote = discount.quoteItem(quantity);
+    double totalPrice = initialQuote.total;
+    double totalSavings = initialQuote.savings;
 
-    final TextEditingController priceController = TextEditingController();
-    double? enteredPrice;
-    double? discountedPrice;
-    double? savingsAmount;
     String? selectedPaymentMethod;
     final availabilityService = InAppPaymentAvailabilityService();
     bool? inAppAvailable = availabilityService.cachedAvailability(discount.id);
@@ -316,6 +311,12 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
         setDialogState?.call(() => selectedPaymentMethod = value);
         return;
       }
+      if (isPartnerPriced && discount.percentage >= 100) {
+        ScaffoldMessenger.of(dialogContext).showSnackBar(
+          const SnackBar(content: Text('Free deals must be redeemed in store.')),
+        );
+        return;
+      }
       final available = inAppAvailable ??
           await availabilityService.isAvailableForDiscount(discount.id);
       if (!dialogOpen) return;
@@ -330,31 +331,10 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
     }
 
     void recalculateTotals() {
-      if (discount.isPercentItem) {
-        final price = double.tryParse(priceController.text);
-        if (price != null && price > 0) {
-          enteredPrice = price;
-          final discountAmount = price * (discount.percentage / 100);
-          discountedPrice = price - discountAmount;
-          savingsAmount = discountAmount * quantity;
-          totalPrice = discountedPrice! * quantity;
-          totalSavings = savingsAmount!;
-        } else {
-          enteredPrice = null;
-          discountedPrice = null;
-          savingsAmount = null;
-          totalPrice = 0;
-          totalSavings = 0;
-        }
-      } else if (discount.isWeightBased) {
-        // Weight-based: quantity is in grams, convert to kg for price calc
-        final quantityInKg = quantity / 1000.0;
-        totalPrice = discount.dealPrice * quantityInKg;
-        totalSavings = discount.savings * quantityInKg;
-      } else {
-        // Regular deals: straight multiplication
-        totalPrice = discount.dealPrice * quantity;
-        totalSavings = discount.savings * quantity;
+      if (!isPartnerPriced) {
+        final quote = discount.quoteItem(quantity);
+        totalPrice = quote.total;
+        totalSavings = quote.savings;
       }
     }
 
@@ -377,93 +357,11 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 8),
-                    if (discount.isPercentItem) ...[
+                    if (isPartnerPriced) ...[
                       const Text(
-                        'Enter Item Price',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: priceController,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
-                        ),
-                        decoration: const InputDecoration(
-                          labelText: 'Price before discount (R)',
-                          hintText: 'e.g., 199.99',
-                          border: OutlineInputBorder(),
-                          prefixText: 'R ',
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
-                          ),
-                        ),
-                        onChanged: (value) {
-                          setState(() {
-                            recalculateTotals();
-                          });
-                        },
+                        'The partner will confirm the price when approving your request.',
                       ),
                       const SizedBox(height: 12),
-                      if (enteredPrice != null && discountedPrice != null) ...[
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: _kAccentGreen.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: _kAccentGreen),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text(
-                                    'Original price:',
-                                    style: TextStyle(fontSize: 13),
-                                  ),
-                                  Text(
-                                    'R${enteredPrice!.toStringAsFixed(2)}',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      decoration: TextDecoration.lineThrough,
-                                      color: Colors.grey,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    'After ${discount.percentage.toStringAsFixed(0)}% off:',
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  Text(
-                                    'R${discountedPrice!.toStringAsFixed(2)}',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                      color: _kAccentGreen,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
                     ],
                     Row(
                       children: [
@@ -496,7 +394,10 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.add),
-                          onPressed: () {
+                          onPressed: (discount.isOnceOff && !discount.isWeightBased) ||
+                                  (discount.isQualifyingGift && discount.minimumSpend != null)
+                              ? null
+                              : () {
                             setState(() {
                               if (discount.isWeightBased) {
                                 quantity += 100;
@@ -510,20 +411,32 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                       ],
                     ),
                     const SizedBox(height: 16),
-                    Row(
+                    if (!isPartnerPriced) Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Total Price:'),
                         Text('R${totalPrice.toStringAsFixed(2)}'),
                       ],
                     ),
-                    Row(
+                    if (!isPartnerPriced && totalSavings > 0) Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text('Total Savings:'),
                         Text('R${totalSavings.toStringAsFixed(2)}'),
                       ],
                     ),
+                    if (!isPartnerPriced && quantityPrice(
+                          discount.dealPrice,
+                          quantity: quantity,
+                          divisor: discount.isWeightBased ? 1000 : 1,
+                        ) !=
+                        totalPrice) ...[
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Totals are calculated before rounding; the displayed unit price is rounded.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     Row(
                       children: [
@@ -556,12 +469,15 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                       dense: true,
                       title: Text(
                         'In-App Payment',
-                        style: inAppAvailable == false
+                        style: inAppAvailable == false ||
+                                (isPartnerPriced && discount.percentage >= 100)
                             ? const TextStyle(color: Colors.grey)
                             : null,
                       ),
                       subtitle: Text(
-                        inAppAvailable == false
+                        isPartnerPriced && discount.percentage >= 100
+                            ? 'Free deals must be redeemed in store'
+                            : inAppAvailable == false
                             ? 'Not available for this partner yet - please pay in store'
                             : 'Pay securely in the app after the partner approves',
                       ),
@@ -599,7 +515,6 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
             actions: [
               TextButton(
                 onPressed: () {
-                  priceController.dispose();
                   Navigator.of(dialogContext).pop();
                 },
                 style: TextButton.styleFrom(
@@ -609,22 +524,10 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
               ),
               ElevatedButton.icon(
                 onPressed:
-                    ((discount.isPercentItem &&
-                            (enteredPrice == null || enteredPrice! <= 0)) ||
-                        (selectedPaymentMethod == null &&
+                    ((selectedPaymentMethod == null &&
                             SupabaseService.instance.getCurrentUser() != null))
                     ? null
                     : () async {
-                        if (discount.isPercentItem &&
-                            (enteredPrice == null || enteredPrice! <= 0)) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Please enter a valid item price'),
-                            ),
-                          );
-                          return;
-                        }
-
                         if (selectedPaymentMethod == null &&
                             SupabaseService.instance.getCurrentUser() != null) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -643,7 +546,7 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                           if (currentUser == null) {
                             await MemberActivationService().ensureCanRequestDeal(
                               context,
-                              savings: totalSavings,
+                              savings: isPartnerPriced ? null : totalSavings,
                               dealId: discount.id,
                             );
                             return;
@@ -652,7 +555,7 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                           final canRequest = await MemberActivationService()
                               .ensureCanRequestDeal(
                                 context,
-                                savings: totalSavings,
+                                savings: isPartnerPriced ? null : totalSavings,
                               );
                           if (!canRequest) return;
 
@@ -661,21 +564,21 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                             memberId: currentUser.id,
                             discountId: discount.id,
                             paymentMethod: selectedPaymentMethod!,
-                            amount: totalPrice,
+                            amount: isPartnerPriced ? null : totalPrice,
                             quantity: quantity,
-                            memberEnteredPrice: discount.isPercentItem ? enteredPrice : null,
-                            appliedDiscountAmount: totalSavings > 0 ? totalSavings : null,
+                            appliedDiscountAmount: isPartnerPriced
+                                ? null
+                                : totalSavings > 0 ? totalSavings : null,
                             dealType: discount.dealType,
                             dealSnapshot: discount.toJson(),
-                            notes: discount.isPercentItem
-                                ? 'Item deal request: ${discount.itemName} x$quantity (Price: R${enteredPrice!.toStringAsFixed(2)}, ${discount.percentage.toStringAsFixed(0)}% off)'
+                            notes: isPartnerPriced
+                                ? 'Item deal request: ${discount.itemName} x$quantity (partner confirms price)'
                                 : discount.isWeightBased
                                     ? 'Weight deal request: ${discount.itemName} ${quantity}g'
                                     : 'Item deal request: ${discount.itemName} x$quantity',
                           );
 
                           if (mounted) {
-                            priceController.dispose();
                             Navigator.of(dialogContext).pop();
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -1071,7 +974,7 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                               const SizedBox(width: 4),
                                               Text(
                                                 discount.percentage > 0
-                                                    ? '${discount.percentage.toStringAsFixed(0)}% off bill'
+                                                    ? '${discount.percentageDisplay}% off bill'
                                                     : 'R${discount.fixedAmount?.toStringAsFixed(2)} off bill',
                                                 style: const TextStyle(
                                                   fontSize: 12,
@@ -1087,9 +990,19 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                           spacing: 6,
                                           runSpacing: 4,
                                           children: [
-                                            if (discount.isPercentItem) ...[
+                                            if (discount.isQualifyingGift) ...[
                                               Text(
-                                                'Member enters price',
+                                                discount.qualifyingGiftPriceDisplay,
+                                                style: const TextStyle(
+                                                  fontWeight: FontWeight.bold,
+                                                  color: _kAccentGreen,
+                                                ),
+                                              ),
+                                              if (discount.requiresPartnerPrice && discount.minimumSpend != null)
+                                                const Text('Partner confirms price'),
+                                            ] else if (discount.requiresPartnerPrice) ...[
+                                              Text(
+                                                'Partner confirms price',
                                                 style: TextStyle(
                                                   fontSize: 10,
                                                   fontStyle: FontStyle.italic,
@@ -1109,7 +1022,7 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                                       BorderRadius.circular(4),
                                                 ),
                                                 child: Text(
-                                                  '${discount.percentage.toStringAsFixed(0)}% OFF',
+                                                  '${discount.percentageDisplay}% OFF',
                                                   style: const TextStyle(
                                                     fontSize: 10,
                                                     fontWeight: FontWeight.bold,
@@ -1150,7 +1063,8 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                                 ),
                                               ),
                                             ] else ...[
-                                              Text(
+                                              if (!discount.isBuyGet &&
+                                                  discount.savings > 0) Text(
                                                 discount.isWeightBased
                                                     ? 'R${discount.itemPrice.toStringAsFixed(2)}/kg'
                                                     : 'R${discount.itemPrice.toStringAsFixed(2)}',
@@ -1171,7 +1085,7 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                                   color: _kAccentGreen,
                                                 ),
                                               ),
-                                              Container(
+                                              if (discount.savings > 0) Container(
                                                 padding:
                                                     const EdgeInsets.symmetric(
                                                       horizontal: 6,
@@ -1184,9 +1098,13 @@ class _TrustedPartnerShopPageState extends State<TrustedPartnerShopPage> {
                                                       BorderRadius.circular(4),
                                                 ),
                                                 child: Text(
-                                                  discount.isWeightBased
-                                                      ? 'Save R${discount.savings.toStringAsFixed(2)}/kg'
-                                                      : 'Save R${discount.savings.toStringAsFixed(2)}',
+                                                  discount.fixedAmount != null &&
+                                                          discount.fixedAmount! > 0 &&
+                                                          !discount.isBuyGet
+                                                      ? 'R${discount.fixedAmount!.toStringAsFixed(2)} off${discount.isWeightBased ? '/kg' : ''}'
+                                                      : discount.isWeightBased
+                                                          ? 'Save R${discount.savings.toStringAsFixed(2)}/kg'
+                                                          : 'Save R${discount.savings.toStringAsFixed(2)}',
                                                   style: const TextStyle(
                                                     fontSize: 10,
                                                     fontWeight: FontWeight.bold,

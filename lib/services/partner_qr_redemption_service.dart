@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/utils/deal_pricing.dart';
 import '../models/discount.dart';
 import '../models/restaurant_deal.dart';
 import 'supabase_service.dart';
@@ -182,7 +183,7 @@ class PartnerQrRedemptionService {
       final eligible = bill - excluded;
       final percent = deal.billDiscountData?['isPercentage'] == true;
       final discount = percent
-          ? eligible * deal.percentage.clamp(0, 100) / 100
+          ? percentageSavings(eligible, deal.percentage.clamp(0, 100).toDouble())
           : (deal.fixedAmount ?? 0).clamp(0, eligible);
       final roundedDiscount = _roundMoney(discount);
       if (roundedDiscount <= 0) {
@@ -194,7 +195,7 @@ class PartnerQrRedemptionService {
         tip: safeTip,
         total: _roundMoney(bill - roundedDiscount + safeTip),
         summary: percent
-            ? '${deal.percentage.toStringAsFixed(0)}% off eligible bill items'
+            ? '${deal.percentageDisplay}% off eligible bill items'
             : 'R${roundedDiscount.toStringAsFixed(2)} off the bill',
         checkoutData: {
           ...baseData,
@@ -207,44 +208,72 @@ class PartnerQrRedemptionService {
     if (quantity < 1 || quantity > maxQuantity) {
       return failure('Check the quantity or weight.');
     }
-    if (deal.isOnceOff && quantity != 1) {
+    if (deal.isOnceOff && !deal.isWeightBased && quantity != 1) {
       return failure('This one-time deal can only be redeemed once.');
     }
 
     final isManualPercent = deal.isPercentItem && deal.requiresManualPrice;
-    final unitPrice = isManualPercent ? (manualUnitPrice ?? 0) : deal.itemPrice;
-    if (unitPrice <= 0 || unitPrice > 100000) {
+    final isManualGift = deal.isQualifyingGift && deal.requiresPartnerPrice;
+    final unitPrice = isManualPercent || isManualGift
+        ? (manualUnitPrice ?? 0)
+        : deal.itemPrice;
+    if (!unitPrice.isFinite || unitPrice <= 0 || unitPrice > 100000) {
       return failure('This deal needs a valid item price.');
+    }
+    if ((isManualPercent || isManualGift) &&
+        (unitPrice * 100 - (unitPrice * 100).round()).abs() > 0.000001) {
+      return failure('Enter an item price with at most two decimal places.');
+    }
+    if (deal.isQualifyingGift && deal.minimumSpend != null) {
+      if (quantity != 1) {
+        return failure('Enter one qualifying purchase.');
+      }
+      if (unitPrice < deal.minimumSpend!) {
+        return failure('The purchase does not meet the minimum spend.');
+      }
     }
 
     double discount;
-    if (deal.isBuyGet) {
+    if (deal.isQualifyingGift) {
+      final itemQuote = deal.quoteItem(quantity, manualUnitPrice: unitPrice);
+      if (bill < itemQuote.regularTotal) {
+        return failure('The bill must include the qualifying purchase and gift value.');
+      }
+      discount = itemQuote.savings;
+    } else if (deal.isBuyGet) {
       final comboPrice =
           (deal.customData?['total_price'] as num?)?.toDouble() ??
               deal.dealPrice;
-      final regularPrice =
-          (deal.customData?['buy_item_price'] as num?)?.toDouble() ??
-              unitPrice;
-      discount = math.max(0.0, regularPrice - comboPrice) * quantity;
+      discount = quantityPrice(
+        math.max(0.0, deal.buyGetRegularPrice - comboPrice),
+        quantity: quantity,
+      );
     } else {
-      final double unitDiscount = isManualPercent
-          ? unitPrice * deal.percentage.clamp(0, 100).toDouble() / 100
-          : deal.fixedAmount != null && deal.fixedAmount! > 0
-              ? math.min(deal.fixedAmount!, unitPrice).toDouble()
-              : unitPrice * deal.percentage.clamp(0, 100).toDouble() / 100;
-      discount = unitDiscount *
-          (deal.isWeightBased ? quantity / 1000 : quantity);
+      if (!isManualPercent && deal.fixedAmount != null && deal.fixedAmount! > 0) {
+        discount = quantityPrice(
+          math.min(deal.fixedAmount!, unitPrice).toDouble(),
+          quantity: quantity,
+          divisor: deal.isWeightBased ? 1000 : 1,
+        );
+      } else {
+        discount = percentageSavings(
+          unitPrice,
+          deal.percentage.clamp(0, 100).toDouble(),
+          quantity: quantity,
+          quantityDivisor: deal.isWeightBased ? 1000 : 1,
+        );
+      }
     }
 
     final roundedDiscount = _roundMoney(math.min(discount, bill));
-    if (roundedDiscount <= 0) {
+    if (roundedDiscount <= 0 && !deal.isQualifyingGift) {
       return failure('This bill does not qualify for a discount from this deal.');
     }
     final checkoutData = <String, dynamic>{
       ...baseData,
       'checkout': {
         'quantity': quantity,
-        if (isManualPercent) 'unit_price': _roundMoney(unitPrice),
+        if (isManualPercent || isManualGift) 'unit_price': _roundMoney(unitPrice),
       },
     };
     return PartnerQrDealQuote(

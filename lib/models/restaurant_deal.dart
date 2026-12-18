@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../core/utils/deal_pricing.dart';
 import 'deal_schedule.dart';
 
 /// The eight restaurant deal types. Keys match trusted_partner_discounts.deal_type.
@@ -113,6 +114,9 @@ double _r2(num v) => (v * 100).roundToDouble() / 100;
 
 String formatRand(num v) => 'R${v.toStringAsFixed(2)}';
 
+String formatPercentage(double value) =>
+    value.toString().replaceFirst(RegExp(r'\.0$'), '');
+
 /// Typed view over a restaurant deal's custom_data.
 class RestaurantDealConfig {
   final RestaurantDealType type;
@@ -187,7 +191,9 @@ class RestaurantDealConfig {
       case RestaurantDealType.foodPercent:
         return '$pct off food';
       case RestaurantDealType.bogo:
-        return '2-for-1';
+        final buy = math.max(1, integer('buy_qty', 1));
+        final free = math.max(1, integer('free_qty', 1));
+        return buy == 1 && free == 1 ? '2-for-1' : 'Buy $buy get $free free';
       case RestaurantDealType.setMenu:
         return 'Set menu ${formatRand(number('set_price'))}';
       case RestaurantDealType.kidsFree:
@@ -203,8 +209,7 @@ class RestaurantDealConfig {
     }
   }
 
-  static String _trim(double v) =>
-      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+  static String _trim(double v) => formatPercentage(v);
 
   /// Returns an error message when the partner's settings are incomplete.
   String? validate({required DealSchedule schedule}) {
@@ -298,7 +303,7 @@ class RestaurantDealConfig {
         if (excluded < 0 || excluded > bill) {
           return fail('Excluded items cannot be more than the bill.');
         }
-        discount = (bill - excluded) * pct / 100;
+        discount = percentageSavings(bill - excluded, pct);
         summary = '${_trim(pct)}% off ${formatRand(bill - excluded)} food';
         break;
       case RestaurantDealType.happyHour:
@@ -306,7 +311,7 @@ class RestaurantDealConfig {
         if (qualifying < 0 || qualifying > bill) {
           return fail('Happy hour items cannot be more than the bill.');
         }
-        discount = qualifying * pct / 100;
+        discount = percentageSavings(qualifying, pct);
         summary = '${_trim(pct)}% off ${formatRand(qualifying)} happy hour items';
         break;
       case RestaurantDealType.bogo:
@@ -339,6 +344,9 @@ class RestaurantDealConfig {
         summary = '$free free ${text('item_name', 'item')}${free == 1 ? '' : 's'}';
         break;
       case RestaurantDealType.setMenu:
+        if (_r2(inputs.menuQty * number('normal_price')) > bill) {
+          return fail('The bill must include the normal price of each set menu.');
+        }
         final saving = math.max(0.0, number('normal_price') - number('set_price'));
         discount = inputs.menuQty * saving;
         summary = '${inputs.menuQty} × ${text('menu_name', 'set menu')}';
@@ -359,12 +367,12 @@ class RestaurantDealConfig {
         if (inputs.partySize < minPartySize) {
           return fail('This deal needs a table of at least $minPartySize people.');
         }
-        discount = bill * pct / 100;
+        discount = percentageSavings(bill, pct);
         summary = 'Table of ${inputs.partySize}: ${_trim(pct)}% off';
         break;
       case RestaurantDealType.birthday:
         if (birthdayIsPercent) {
-          discount = bill * pct / 100;
+          discount = percentageSavings(bill, pct);
           summary = 'Birthday: ${_trim(pct)}% off';
         } else {
           discount = math.max(0.0, number('free_item_value'));

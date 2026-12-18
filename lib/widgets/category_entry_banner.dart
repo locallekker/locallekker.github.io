@@ -278,58 +278,62 @@ class _CategoryEntryBannerState extends State<CategoryEntryBanner>
                   ),
           );
         }
-        return Padding(
-          padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              _buildIconCircle(40, 24),
-              const SizedBox(height: 8),
-              Text(
-                widget.title,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: _titleStyle(13),
+        return Stack(
+          fit: StackFit.expand,
+          alignment: Alignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(6, 10, 6, 10),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  _buildIconCircle(40, 24),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.title,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _titleStyle(13),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.subtitle,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.1,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white.withValues(alpha: 0.94),
+                      shadows: const [
+                        Shadow(color: Color(0x55000000), blurRadius: 3),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    _compactCountsLabel(),
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white.withValues(alpha: 0.95),
+                      shadows: const [
+                        Shadow(color: Color(0x55000000), blurRadius: 3),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                widget.subtitle,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10,
-                  height: 1.1,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white.withValues(alpha: 0.94),
-                  shadows: const [
-                    Shadow(color: Color(0x55000000), blurRadius: 3),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                _compactCountsLabel(),
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white.withValues(alpha: 0.95),
-                  shadows: const [
-                    Shadow(color: Color(0x55000000), blurRadius: 3),
-                  ],
-                ),
-              ),
-              if (_hasNewDeals) ...[
-                const SizedBox(height: 5),
-                _buildCompactNewDot(),
-              ],
-            ],
-          ),
+            ),
+            if (_hasNewDeals)
+              Positioned(top: 6, left: 6, child: _buildCompactNewDot()),
+          ],
         );
       },
     );

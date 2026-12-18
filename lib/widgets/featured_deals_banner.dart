@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/theme/app_colors.dart';
+import '../features/auth/deal_selection_page.dart';
 import '../models/discount.dart';
 import '../services/discount_service.dart';
 
@@ -20,7 +21,6 @@ class FeaturedDealsBanner extends StatefulWidget {
 class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
   static const _lastFeaturedDealKey = 'last_featured_deal_id';
   static const _rotationInterval = Duration(seconds: 6);
-  static const _maxFeaturedDeals = 5;
 
   final PageController _pageController = PageController();
   final DiscountService _discountService = DiscountService();
@@ -29,6 +29,7 @@ class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
   Timer? _rotationTimer;
   int _currentPage = 0;
   bool _isLoading = true;
+  bool _isOpeningDeal = false;
   String? _errorMessage;
   double get _cardHeight => widget.compact
       ? (MediaQuery.sizeOf(context).height >= 800 ? 180 : 140) *
@@ -59,7 +60,7 @@ class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
       final rows = await _discountService
           .getAllActiveDiscountsWithTrustedPartners(forceRefresh: true);
 
-      var deals = rows.map((row) {
+      final deals = rows.map((row) {
         final partnerData = row['trusted_partners'];
         final businessName = partnerData is Map
             ? partnerData['business_name']?.toString().trim()
@@ -77,7 +78,6 @@ class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
         if (deals.length > 1 && deals.first.discount.id == previousDealId) {
           deals.add(deals.removeAt(0));
         }
-        deals = deals.take(_maxFeaturedDeals).toList();
         await _saveLastFeaturedDealId(deals.first.discount.id);
       }
 
@@ -139,6 +139,22 @@ class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
         ),
       );
     });
+  }
+
+  Future<void> _openDeal(Discount deal) async {
+    if (_isOpeningDeal) return;
+    _isOpeningDeal = true;
+    _rotationTimer?.cancel();
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => DealSelectionPage(initialDealId: deal.id),
+        ),
+      );
+    } finally {
+      _isOpeningDeal = false;
+      if (mounted) _startRotation();
+    }
   }
 
   @override
@@ -252,140 +268,150 @@ class _FeaturedDealsBannerState extends State<FeaturedDealsBanner> {
   Widget _buildDealCard(BuildContext context, _FeaturedDeal featuredDeal) {
     final deal = featuredDeal.discount;
     final savings = deal.savings;
+    final discountLabel = deal.isPercentItem && deal.requiresManualPrice
+        ? '${deal.percentageDisplay}% off selected item'
+        : deal.discountDisplay;
+    final showsAmountOff = !deal.isBuyGet && (deal.fixedAmount ?? 0) > 0;
     final categoryGradient = _categoryGradient(deal.dealCategory);
 
     return Padding(
       padding: const EdgeInsets.only(right: 2),
-      child: ClipRRect(
+      child: InkWell(
+        onTap: () => _openDeal(deal),
         borderRadius: BorderRadius.circular(20),
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(gradient: categoryGradient),
-              ),
-            ),
-            Positioned(
-              right: 56,
-              top: -50,
-              child: Container(
-                width: 140,
-                height: 140,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.06),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(20),
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(gradient: categoryGradient),
                 ),
               ),
-            ),
-            Padding(
-              padding: EdgeInsets.all(widget.compact ? 8 : 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            deal.dealCategory.toUpperCase(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 0.7,
+              Positioned(
+                right: 56,
+                top: -50,
+                child: Container(
+                  width: 140,
+                  height: 140,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white.withValues(alpha: 0.06),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.all(widget.compact ? 8 : 16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
                             ),
-                          ),
-                        ),
-                        SizedBox(height: widget.compact ? 4 : 8),
-                        Text(
-                          deal.name,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: widget.compact ? 14 : 18,
-                            height: 1.15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        SizedBox(height: widget.compact ? 2 : 4),
-                        Text(
-                          featuredDeal.businessName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.white.withValues(alpha: 0.86),
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        if (widget.compact)
-                          const Spacer()
-                        else ...[
-                          const SizedBox(height: 4),
-                          Expanded(
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
                             child: Text(
-                              deal.description,
-                              maxLines: 2,
+                              deal.dealCategory.toUpperCase(),
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: Colors.white.withValues(alpha: 0.78),
-                                fontSize: 11,
-                                height: 1.25,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.7,
                               ),
                             ),
                           ),
-                        ],
-                        Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: widget.compact ? 4 : 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            deal.discountDisplay,
-                            maxLines: 1,
+                          SizedBox(height: widget.compact ? 4 : 8),
+                          Text(
+                            deal.name,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.primary,
-                              fontSize: 12,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: widget.compact ? 14 : 18,
+                              height: 1.15,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
-                        ),
-                        if (savings > 0) ...[
                           SizedBox(height: widget.compact ? 2 : 4),
                           Text(
-                            'Save R${savings.toStringAsFixed(2)}',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
+                            featuredDeal.businessName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.86),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
                             ),
                           ),
+                          if (widget.compact)
+                            const Spacer()
+                          else ...[
+                            const SizedBox(height: 4),
+                            Expanded(
+                              child: Text(
+                                deal.description,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: Colors.white.withValues(alpha: 0.78),
+                                  fontSize: 11,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ),
+                          ],
+                          Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: widget.compact ? 4 : 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              showsAmountOff
+                                  ? discountLabel.replaceFirst('.00 off', ' off')
+                                  : discountLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.primary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (savings > 0 && !showsAmountOff) ...[
+                            SizedBox(height: widget.compact ? 2 : 4),
+                            Text(
+                              'Save R${savings.toStringAsFixed(2)}',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  _buildDealImage(deal.imageUrl),
-                ],
+                    const SizedBox(width: 12),
+                    _buildDealImage(deal.imageUrl),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

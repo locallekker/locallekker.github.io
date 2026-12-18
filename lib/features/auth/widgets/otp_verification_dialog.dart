@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
 import '../../../services/supabase_service.dart';
+import '../../../services/deep_link_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 
@@ -10,6 +11,8 @@ class OtpVerificationDialog extends StatefulWidget {
   final Function(String? userId) onVerificationSuccess;
   final bool isForSignIn;
   final bool otpAlreadySent;
+  final bool autoSend;
+  final bool useMemberSignupLink;
   final String? userType; // 'member' or 'trusted_partner' or null for generic
   final Map<String, dynamic>? userMetadata; // Passed to signInWithOtp for signup
   // True when resuming a previously abandoned signup: the auth user already
@@ -23,6 +26,8 @@ class OtpVerificationDialog extends StatefulWidget {
     required this.onVerificationSuccess,
     this.isForSignIn = false,
     this.otpAlreadySent = false,
+    this.autoSend = false,
+    this.useMemberSignupLink = false,
     this.userType,
     this.userMetadata,
     this.isResumeSignup = false,
@@ -43,23 +48,65 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
   Timer? _countdownTimer;
   int _remainingSeconds = 600; // 10 minutes (matches Supabase OTP validity)
   bool _isTimerExpired = false;
+  bool _expiryUnknown = false;
+  StreamSubscription<SignupOtpLink>? _signupOtpSubscription;
 
   @override
   void initState() {
     super.initState();
+    if (widget.useMemberSignupLink) {
+      _signupOtpSubscription = DeepLinkService().signupOtpStream.listen(
+        _receiveSignupOtp,
+      );
+      final pending = DeepLinkService().takeSignupOtp(widget.email);
+      if (pending != null) {
+        _otpController.text = pending.code;
+        _otpSent = true;
+        _expiryUnknown = true;
+      }
+    }
     // If the calling flow already triggered an OTP (e.g. signUp returned
     // null and Supabase already emailed the confirmation), show the OTP
     // input immediately and start the timer.
-    if (widget.otpAlreadySent) {
+    if (_otpSent) {
+      return;
+    } else if (widget.otpAlreadySent) {
       _otpSent = true;
       _startCountdownTimer();
+    } else if (widget.autoSend) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sendOtp();
+      });
     }
+  }
+
+  void _receiveSignupOtp(SignupOtpLink link) {
+    if (link.email != widget.email.trim().toLowerCase()) {
+      DeepLinkService().takeSignupOtp(link.email);
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'This link is for a different email address.';
+        });
+      }
+      return;
+    }
+    final pending = DeepLinkService().takeSignupOtp(widget.email);
+    if (pending == null || !mounted) return;
+    _stopCountdownTimer();
+    setState(() {
+      _otpController.text = pending.code;
+      _otpSent = true;
+      _expiryUnknown = true;
+      _isTimerExpired = false;
+      _errorMessage = null;
+    });
   }
 
   void _startCountdownTimer() {
     _countdownTimer?.cancel(); // Cancel any existing timer
     _remainingSeconds = 600; // Reset to 10 minutes (matches Supabase OTP validity)
     _isTimerExpired = false;
+    _expiryUnknown = false;
 
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (_remainingSeconds > 0) {
@@ -192,7 +239,9 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
                   ),
                 ),
                 child: Text(
-                  _isTimerExpired
+                  _expiryUnknown
+                      ? 'Use the latest code from your email'
+                      : _isTimerExpired
                       ? 'OTP Expired'
                       : 'Expires in: ${_formatTime(_remainingSeconds)}',
                   style: TextStyle(
@@ -270,9 +319,11 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         method: 'email',
         isForSignIn: widget.isForSignIn,
         isResumeSignup: widget.isResumeSignup,
+        useMemberSignupLink: widget.useMemberSignupLink,
         userMetadata: widget.userMetadata,
       );
 
+      if (!mounted) return;
       if (kDebugMode) {
 
 
@@ -297,6 +348,7 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       if (kDebugMode) {
 
         print('DEBUG: Error in _sendOtp: $e');
@@ -309,33 +361,10 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
 
       }
 
-      // If it's a rate limiting error, the OTP might still have been sent
-      // Allow the user to proceed to input screen
-      if (errorMessage.contains('rate_limit') ||
-          errorMessage.contains('wait') ||
-          errorMessage.contains('Rate limit reached')) {
-        if (kDebugMode) {
-
-          print('DEBUG: Rate limiting detected, showing OTP input screen');
-
-        }
-        setState(() {
-          _otpSent = true;
-          _isLoading = false;
-          _errorMessage = errorMessage;
-        });
-        _startCountdownTimer();
-      } else {
-        if (kDebugMode) {
-
-          print('DEBUG: Non-rate limiting error, staying on method selection');
-
-        }
-        setState(() {
-          _isLoading = false;
-          _errorMessage = errorMessage;
-        });
-      }
+      setState(() {
+        _isLoading = false;
+        _errorMessage = errorMessage;
+      });
     }
   }
 
@@ -389,6 +418,7 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         ),
       );
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = _getErrorMessage(e.toString());
@@ -406,7 +436,7 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         error.contains('Too many') ||
         error.contains('over_email_send_rate_limit') ||
         error.contains('For security purposes')) {
-      return 'Rate limit reached. If you received an OTP, please enter it below.';
+      return 'The email request was rate-limited. Please wait before requesting another code.';
     } else if (error.contains('wait')) {
       return 'Please wait before requesting another OTP.';
     } else if (error.contains('User already registered') ||
@@ -440,9 +470,11 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         method: 'email',
         isForSignIn: widget.isForSignIn,
         isResumeSignup: widget.isResumeSignup,
+        useMemberSignupLink: widget.useMemberSignupLink,
         userMetadata: widget.userMetadata,
       );
 
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
       });
@@ -460,6 +492,7 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       final errorMessage = _getErrorMessage(e.toString());
 
       // If it's a rate limiting error, the OTP might still have been sent
@@ -486,6 +519,7 @@ class _OtpVerificationDialogState extends State<OtpVerificationDialog> {
 
   @override
   void dispose() {
+    _signupOtpSubscription?.cancel();
     _otpController.dispose();
     _stopCountdownTimer();
     super.dispose();

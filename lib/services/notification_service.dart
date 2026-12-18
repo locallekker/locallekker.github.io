@@ -305,7 +305,7 @@ class NotificationService {
     required String memberId,
     required String memberName,
     required String dealName,
-    required double amount,
+    required double? amount,
     required String paymentMethod,
     int? quantity,
   }) async {
@@ -314,12 +314,15 @@ class NotificationService {
           ? ' (x$quantity)'
           : '';
       final paymentMethodText = paymentMethod == 'pos' ? 'In-Store' : 'In-App';
+      final priceText = amount == null
+          ? 'Price to be confirmed'
+          : 'R${amount.toStringAsFixed(2)}';
 
       await createNotification(
         userId: trustedPartnerId,
         title: '🛒 New Deal Request',
         message:
-            '$memberName requested: $dealName$quantityText - R${amount.toStringAsFixed(2)} ($paymentMethodText)',
+            '$memberName requested: $dealName$quantityText - $priceText ($paymentMethodText)',
         type: 'deal_request',
         data: {
           'deal_authorization_id': dealAuthorizationId,

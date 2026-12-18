@@ -1,4 +1,17 @@
+import '../core/utils/deal_pricing.dart';
 import 'restaurant_deal.dart';
+
+class ItemDealQuote {
+  final double regularTotal;
+  final double savings;
+  final double total;
+
+  const ItemDealQuote({
+    required this.regularTotal,
+    required this.savings,
+    required this.total,
+  });
+}
 
 class Discount {
   /// Admin-only deal that sends members to the partner's website.
@@ -20,7 +33,7 @@ class Discount {
   dealType; // standard | bill_discount | once_off | weight | buy_get | percent_item
   final Map<String, dynamic>? customData; // type-specific payload
   final bool
-  requiresManualPrice; // when true member must supply price at request time
+  requiresManualPrice; // when true the partner supplies the price at approval
   final bool isActive;
   final bool isWeightBased;
   final bool isBillDiscount;
@@ -145,6 +158,32 @@ class Discount {
     return type == 'percent_item' || type == 'percentitem';
   }
 
+  bool get isQualifyingGift =>
+      isBuyGet && customData?['pricing_model'] == 'qualifying_gift_v1';
+
+  double? get minimumSpend =>
+      (customData?['minimum_spend'] as num?)?.toDouble();
+
+  bool get requiresPartnerPrice =>
+      (isPercentItem && requiresManualPrice) ||
+      (isQualifyingGift &&
+          (minimumSpend != null ||
+              (customData?['buy_item_price'] as num?) == null));
+
+  String get qualifyingGiftPriceDisplay {
+    final price = minimumSpend ?? (requiresPartnerPrice ? null : dealPrice);
+    final purchase = price == null
+        ? 'Partner confirms price'
+        : 'R${price.toStringAsFixed(2)}';
+    final giftName = customData?['free_item_name'] as String;
+    final gift = savings > 0
+        ? '+ $giftName valued at R${savings.toStringAsFixed(2)}'
+        : '+ $giftName';
+    return '$purchase $gift';
+  }
+
+  String get percentageDisplay => formatPercentage(percentage);
+
   /// Item sold at its normal price, with delivery included at no charge.
   bool get isFreeDelivery {
     final type = dealType.trim().toLowerCase();
@@ -168,10 +207,19 @@ class Discount {
     return type == null ? null : RestaurantDealConfig(type, customData);
   }
 
+  double get buyGetRegularPrice {
+    final buyPrice =
+        (customData?['buy_item_price'] as num?)?.toDouble() ?? itemPrice;
+    final freeValue =
+        (customData?['free_item_value'] as num?)?.toDouble() ?? fixedAmount ?? 0;
+    return buyPrice + freeValue;
+  }
+
   double get dealPrice {
     // Type-aware pricing
     if (isBuyGet) {
-      // For buyGet, the deal price is just the buy item price (member pays for buy item, gets free item free)
+      final totalPrice = customData?['total_price'];
+      if (totalPrice is num) return totalPrice.toDouble();
       final buyPrice = customData?['buy_item_price'];
       if (buyPrice is num) return buyPrice.toDouble();
       // Fallback to itemPrice if customData not available
@@ -179,24 +227,81 @@ class Discount {
     }
 
     if (isPercentItem && requiresManualPrice) {
-      // Price entered later by member; return placeholder
+      // Price is confirmed later by the partner.
       return 0.0;
     }
 
     if (fixedAmount != null && fixedAmount! > 0) {
-      return itemPrice - fixedAmount!;
+      return itemPrice - fixedAmount!.clamp(0, itemPrice);
     } else {
-      return itemPrice * (1 - percentage / 100);
+      return itemPrice - percentageSavings(
+        itemPrice,
+        percentage.clamp(0, 100).toDouble(),
+      );
     }
+  }
+
+  ItemDealQuote quoteItem(int quantity, {double? manualUnitPrice}) {
+    if (isQualifyingGift) {
+      final purchasePrice = requiresPartnerPrice
+          ? manualUnitPrice
+          : (customData?['buy_item_price'] as num?)?.toDouble();
+      if (purchasePrice == null) {
+        throw StateError('The partner must confirm the purchase price.');
+      }
+      final total = quantityPrice(purchasePrice, quantity: quantity);
+      final giftValue =
+          (customData?['free_item_value'] as num?)?.toDouble() ?? 0;
+      final saving = quantityPrice(giftValue, quantity: quantity);
+      return ItemDealQuote(
+        regularTotal: ((total * 100).round() + (saving * 100).round()) / 100,
+        savings: saving,
+        total: total,
+      );
+    }
+    final unitPrice = isBuyGet
+        ? buyGetRegularPrice
+        : isPercentItem && requiresManualPrice
+            ? manualUnitPrice ?? 0
+            : itemPrice;
+    final divisor = isWeightBased ? 1000 : 1;
+    final regularTotal = quantityPrice(unitPrice, quantity: quantity, divisor: divisor);
+    final double calculatedSavings;
+    if (isBuyGet) {
+      calculatedSavings = quantityPrice(
+        (unitPrice - dealPrice).clamp(0, double.infinity),
+        quantity: quantity,
+        divisor: divisor,
+      );
+    } else if (!(isPercentItem && requiresManualPrice) &&
+        fixedAmount != null && fixedAmount! > 0) {
+      calculatedSavings = quantityPrice(
+        fixedAmount!.clamp(0, unitPrice),
+        quantity: quantity,
+        divisor: divisor,
+      );
+    } else {
+      calculatedSavings = percentageSavings(
+        unitPrice,
+        percentage.clamp(0, 100).toDouble(),
+        quantity: quantity,
+        quantityDivisor: divisor,
+      );
+    }
+    final saving = calculatedSavings.clamp(0.0, regularTotal);
+    return ItemDealQuote(
+      regularTotal: regularTotal,
+      savings: saving,
+      total: (regularTotal * 100 - saving * 100).round() / 100,
+    );
   }
 
   double get savings {
     if (isBuyGet) {
-      // For buyGet, savings is the value of the free item
-      final freeValue = customData?['free_item_value'];
-      if (freeValue is num) return freeValue.toDouble();
-      // Fallback calculation
-      return fixedAmount ?? 0.0;
+      if (isQualifyingGift) {
+        return (customData?['free_item_value'] as num?)?.toDouble() ?? 0;
+      }
+      return (buyGetRegularPrice - dealPrice).clamp(0, double.infinity);
     }
 
     if (isPercentItem && requiresManualPrice) {
@@ -227,20 +332,29 @@ class Discount {
       return 'Free delivery';
     }
 
-    if (dealType == 'buy_get') {
+    if (isBuyGet) {
       final buyName = customData?['buy_item_name'] ?? itemName;
       final freeName = customData?['free_item_name'] ?? 'bonus item';
+      if (isQualifyingGift && minimumSpend != null) {
+        return 'Spend R${minimumSpend!.toStringAsFixed(2)} or more and get $freeName';
+      }
       return 'Buy $buyName get $freeName';
     }
 
-    if (dealType == 'percent_item') {
-      return '${percentage.toStringAsFixed(0)}% off (enter price)';
+    if (isPercentItem) {
+      return requiresManualPrice
+          ? '$percentageDisplay% off (partner confirms price)'
+          : '$percentageDisplay% off';
+    }
+
+    if (isBillDiscount && billDiscountData?['isPercentage'] == true) {
+      return '$percentageDisplay% off';
     }
 
     if (fixedAmount != null && fixedAmount! > 0) {
       return 'R${fixedAmount!.toStringAsFixed(2)} off';
     } else {
-      return '${percentage.toStringAsFixed(0)}% off';
+      return '$percentageDisplay% off';
     }
   }
 }

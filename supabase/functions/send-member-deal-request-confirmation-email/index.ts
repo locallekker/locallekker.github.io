@@ -91,7 +91,9 @@ serve(async (req) => {
     }
 
     const displayName = resolvedName || 'Member'
-    const formattedAmount = `R${Number(amount || 0).toFixed(2)}`
+    const formattedAmount = amount == null
+      ? 'To be confirmed by partner'
+      : `R${Number(amount).toFixed(2)}`
     const quantityText = quantity && quantity > 1 ? ` (x${quantity})` : ''
     const businessLabel = business_name || 'a local business'
     const paymentLabel = payment_method === 'pos' ? 'In-Store (POS)' : 'In-App Payment'

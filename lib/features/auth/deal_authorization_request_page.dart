@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
+import '../../core/utils/deal_pricing.dart';
 import '../../models/discount.dart';
 import '../../services/deal_authorization_service.dart';
 import '../../services/supabase_service.dart';
@@ -27,11 +28,7 @@ class _DealAuthorizationRequestPageState
 
   final DealAuthorizationService _dealService = DealAuthorizationService();
   final TextEditingController _notesController = TextEditingController();
-  final TextEditingController _manualPriceController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
-  final FocusNode _priceFocusNode = FocusNode();
-  final GlobalKey _priceFieldKey = GlobalKey();
-  String? _priceError;
 
   String? _selectedPaymentMethod; // null means not yet chosen
   bool? _inAppAvailable; // null while checking partner banking
@@ -44,13 +41,8 @@ class _DealAuthorizationRequestPageState
     // Initialize quantity from deal data
     final discount = Discount.fromJson(widget.deal);
     unawaited(AdminEngagementService().recordDealOpen(discount.id));
-    if (discount.isPercentItem && discount.requiresManualPrice) {
-      final suggested = discount.itemPrice > 0
-          ? discount.itemPrice.toStringAsFixed(2)
-          : '';
-      _manualPriceController.text = suggested;
-    }
-    _quantity = discount.isOnceOff
+    _quantity = (discount.isOnceOff && !discount.isWeightBased) ||
+            (discount.isQualifyingGift && discount.minimumSpend != null)
         ? 1
         : widget.deal['quantity'] as int? ?? (discount.isWeightBased ? 100 : 1);
     unawaited(_loadInAppAvailability(discount.id));
@@ -88,6 +80,13 @@ class _DealAuthorizationRequestPageState
       setState(() => _selectedPaymentMethod = method);
       return;
     }
+    final discount = Discount.fromJson(widget.deal);
+    if (discount.requiresPartnerPrice && discount.percentage >= 100) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Free deals must be redeemed in store.')),
+      );
+      return;
+    }
     final available = _inAppAvailable ??
         await InAppPaymentAvailabilityService().isAvailableForDiscount(
           Discount.fromJson(widget.deal).id,
@@ -106,23 +105,8 @@ class _DealAuthorizationRequestPageState
   @override
   void dispose() {
     _notesController.dispose();
-    _manualPriceController.dispose();
     _scrollController.dispose();
-    _priceFocusNode.dispose();
     super.dispose();
-  }
-
-  void _scrollToPriceField() {
-    // Scroll to the top where the price field is
-    _scrollController.animateTo(
-      0,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-    );
-    // Focus the price field after scroll animation
-    Future.delayed(const Duration(milliseconds: 350), () {
-      if (mounted) _priceFocusNode.requestFocus();
-    });
   }
 
   Future<void> _submitRequest() async {
@@ -132,63 +116,15 @@ class _DealAuthorizationRequestPageState
     try {
       final discount = Discount.fromJson(widget.deal);
 
-      // Calculate amount based on whether it's weight-based or not
-      double amount;
       double? memberEnteredPrice;
-      double? appliedDiscountAmount;
-      final bool isManualPercent =
-          discount.isPercentItem && discount.requiresManualPrice;
-      final bool isBuyGet = discount.isBuyGet;
-      if (discount.isWeightBased) {
-        // For weight-based: quantity is in grams, convert to kg first
-        final quantityInKg = _quantity / 1000.0;
-        amount = discount.dealPrice * quantityInKg;
-        if (discount.savings > 0) {
-          appliedDiscountAmount = discount.savings * quantityInKg;
-        }
-      } else if (isManualPercent) {
-        memberEnteredPrice = double.tryParse(
-          _manualPriceController.text.trim(),
-        );
-
-        if (memberEnteredPrice == null || memberEnteredPrice <= 0) {
-          // Scroll to and focus the price input field
-          setState(() => _priceError = 'Please enter the item price');
-          _scrollToPriceField();
-          return;
-        }
-
-        final unitDiscount = memberEnteredPrice * (discount.percentage / 100.0);
-        final unitAfterDiscount = memberEnteredPrice - unitDiscount;
-
-        amount = unitAfterDiscount * _quantity;
-        appliedDiscountAmount = unitDiscount * _quantity;
-      } else if (isBuyGet) {
-        final totalPerCombo =
-            (discount.customData?['total_price'] as num?)?.toDouble() ??
-            discount.dealPrice;
-        if (totalPerCombo <= 0) {
-          throw Exception('This deal is missing pricing information.');
-        }
-
-        amount = totalPerCombo * _quantity;
-
-        final basePrice = (discount.customData?['buy_item_price'] as num?)
-            ?.toDouble();
-        memberEnteredPrice = basePrice;
-        if (basePrice != null) {
-          appliedDiscountAmount = (basePrice - totalPerCombo) * _quantity;
-        }
-      } else {
-        // For regular deals: straight multiplication
-        amount = discount.dealPrice * _quantity;
-        if (discount.savings > 0) {
-          appliedDiscountAmount = discount.savings * _quantity;
-        }
+      if (discount.isBuyGet && !discount.requiresPartnerPrice) {
+        memberEnteredPrice = discount.buyGetRegularPrice;
       }
+      final itemQuote = discount.requiresPartnerPrice ? null : discount.quoteItem(_quantity);
+      final amount = itemQuote?.total;
+      final appliedDiscountAmount = itemQuote?.savings;
 
-      // Validate amount > 0 for all deal types
-      if (amount <= 0) {
+      if (!discount.requiresPartnerPrice && (amount == null || amount <= 0)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -203,7 +139,7 @@ class _DealAuthorizationRequestPageState
       if (SupabaseService.instance.getCurrentUser() == null) {
         await MemberActivationService().ensureCanRequestDeal(
           context,
-          savings: appliedDiscountAmount ?? 0,
+          savings: appliedDiscountAmount,
           dealId: discount.id,
         );
         return;
@@ -357,40 +293,6 @@ class _DealAuthorizationRequestPageState
 
             const SizedBox(height: 24),
 
-            if (discount.isPercentItem && discount.requiresManualPrice) ...[
-              const Text(
-                'Enter Item Price',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Enter the price you\'ll pay so we can calculate your ${discount.percentage.toStringAsFixed(0)}% discount',
-                style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: _priceFieldKey,
-                controller: _manualPriceController,
-                focusNode: _priceFocusNode,
-                decoration: InputDecoration(
-                  labelText: 'Price before discount (R)',
-                  hintText: 'e.g., 199.99',
-                  border: const OutlineInputBorder(),
-                  prefixText: 'R ',
-                  errorText: _priceError,
-                  errorStyle: const TextStyle(color: Colors.red),
-                ),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                onChanged: (value) {
-                  if (_priceError != null) {
-                    setState(() => _priceError = null);
-                  }
-                  setState(() {}); // Rebuild to update total amount display
-                },
-              ),
-              const SizedBox(height: 16),
-            ],
-
             // Quantity
             const Text(
               'Quantity',
@@ -402,8 +304,8 @@ class _DealAuthorizationRequestPageState
                 final discount = Discount.fromJson(widget.deal);
                 final isWeightBased = discount.isWeightBased;
 
-                // Once-off: fixed quantity of 1, hide selector
-                if (discount.isOnceOff) {
+                if ((discount.isOnceOff && !isWeightBased) ||
+                    (discount.isQualifyingGift && discount.minimumSpend != null)) {
                   return Card(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -411,18 +313,20 @@ class _DealAuthorizationRequestPageState
                         vertical: 12,
                       ),
                       child: Row(
-                        children: const [
-                          Text(
+                        children: [
+                          const Text(
                             'Items:',
                             style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
-                          SizedBox(width: 12),
+                          const SizedBox(width: 12),
                           Text(
-                            '1 (once-off deal)',
-                            style: TextStyle(
+                            discount.minimumSpend != null
+                                ? '1 qualifying purchase'
+                                : '1 (once-off deal)',
+                            style: const TextStyle(
                               fontSize: 14,
                               fontStyle: FontStyle.italic,
                               color: Colors.grey,
@@ -532,59 +436,39 @@ class _DealAuthorizationRequestPageState
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
-            Builder(
+            if (discount.requiresPartnerPrice)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    discount.isQualifyingGift
+                        ? 'The partner will confirm the purchase price when approving your request.'
+                        : 'The partner will confirm the price and savings when approving your request.',
+                  ),
+                ),
+              )
+            else Builder(
               builder: (context) {
                 final discount = Discount.fromJson(widget.deal);
                 final isWeightBased = discount.isWeightBased;
 
-                // Calculate total price and savings based on deal type
-                double totalPrice;
-                double totalSavings;
-                double displayQuantity;
-                String quantityLabel;
-
-                if (isWeightBased) {
-                  // For weight-based: quantity is in grams, convert to kg
-                  displayQuantity = _quantity / 1000.0;
-                  quantityLabel = '${displayQuantity.toStringAsFixed(1)}kg';
-                  totalPrice = discount.dealPrice * displayQuantity;
-                  totalSavings = discount.savings * displayQuantity;
-                } else {
-                  // For regular deals
-                  displayQuantity = _quantity.toDouble();
-                  quantityLabel = '$_quantity × ${discount.itemName}';
-
-                  if (discount.isPercentItem && discount.requiresManualPrice) {
-                    final manualPrice =
-                        double.tryParse(_manualPriceController.text.trim()) ??
-                        0.0;
-                    final unitDiscount =
-                        manualPrice * (discount.percentage / 100.0);
-                    final unitAfterDiscount = manualPrice - unitDiscount;
-                    totalPrice = unitAfterDiscount * _quantity;
-                    totalSavings = unitDiscount * _quantity;
-                  } else if (discount.isBuyGet) {
-                    final totalPerCombo =
-                        (discount.customData?['total_price'] as num?)
-                            ?.toDouble() ??
-                        discount.dealPrice;
-                    final basePrice =
-                        (discount.customData?['buy_item_price'] as num?)
-                            ?.toDouble();
-                    totalPrice = totalPerCombo * _quantity;
-                    if (basePrice != null) {
-                      final unitSaving = basePrice - totalPerCombo;
-                      totalSavings = unitSaving > 0
-                          ? unitSaving * _quantity
-                          : 0.0;
-                    } else {
-                      totalSavings = discount.savings * _quantity;
-                    }
-                  } else {
-                    totalPrice = discount.dealPrice * _quantity;
-                    totalSavings = discount.savings * _quantity;
-                  }
-                }
+                final quote = discount.quoteItem(_quantity);
+                final totalPrice = quote.total;
+                final totalSavings = quote.savings;
+                final unitQuote = discount.quoteItem(
+                  isWeightBased ? 1000 : 1,
+                );
+                final unitPrice = discount.isBuyGet
+                    ? unitQuote.total
+                    : unitQuote.regularTotal;
+                final roundedUnitTotal = quantityPrice(
+                  unitQuote.total,
+                  quantity: _quantity,
+                  divisor: isWeightBased ? 1000 : 1,
+                );
+                final quantityLabel = isWeightBased
+                    ? '${(_quantity / 1000.0).toStringAsFixed(1)}kg'
+                    : '$_quantity × ${discount.itemName}';
 
                 return Card(
                   color: _kBrandGreenLight,
@@ -626,26 +510,7 @@ class _DealAuthorizationRequestPageState
                               ),
                             ),
                             Text(
-                              () {
-                                if (discount.isPercentItem &&
-                                    discount.requiresManualPrice) {
-                                  final manualPrice =
-                                      double.tryParse(
-                                        _manualPriceController.text.trim(),
-                                      ) ??
-                                      0.0;
-                                  final unitDiscount =
-                                      manualPrice *
-                                      (discount.percentage / 100.0);
-                                  final unitAfterDiscount =
-                                      manualPrice - unitDiscount;
-                                  return 'R${unitAfterDiscount.toStringAsFixed(2)}';
-                                } else if (isWeightBased) {
-                                  return 'R${discount.dealPrice.toStringAsFixed(2)}/kg';
-                                } else {
-                                  return 'R${discount.dealPrice.toStringAsFixed(2)}';
-                                }
-                              }(),
+                              'R${unitPrice.toStringAsFixed(2)}${isWeightBased ? '/kg' : ''}',
                               style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w500,
@@ -653,26 +518,24 @@ class _DealAuthorizationRequestPageState
                             ),
                           ],
                         ),
-                        if (discount.isPercentItem &&
-                            discount.requiresManualPrice) ...[
+                        if (!discount.isBuyGet && unitQuote.savings > 0) ...[
                           const SizedBox(height: 8),
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                'Original Price:',
+                                'Discounted Unit Price:',
                                 style: TextStyle(
                                   fontSize: 14,
                                   color: Colors.grey.shade700,
                                 ),
                               ),
                               Text(
-                                'R${(double.tryParse(_manualPriceController.text.trim()) ?? 0.0).toStringAsFixed(2)}',
+                                'R${unitQuote.total.toStringAsFixed(2)}${isWeightBased ? '/kg' : ''}',
                                 style: const TextStyle(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w500,
-                                  decoration: TextDecoration.lineThrough,
-                                  color: Colors.grey,
+                                  color: _kBrandGreen,
                                 ),
                               ),
                             ],
@@ -722,6 +585,13 @@ class _DealAuthorizationRequestPageState
                             ],
                           ),
                         ],
+                        if (roundedUnitTotal != totalPrice) ...[
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Totals are calculated before rounding; the displayed discounted unit price is rounded.',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -758,11 +628,14 @@ class _DealAuthorizationRequestPageState
             _buildPaymentMethodCard(
               'in_app',
               'In-App Payment',
-              _inAppAvailable == false
+              discount.requiresPartnerPrice && discount.percentage >= 100
+                  ? 'Free deals must be redeemed in store'
+                  : _inAppAvailable == false
                   ? 'Not available for this partner yet - please pay in store'
                   : 'Pay securely through the app after the partner approves your request',
               Icons.phone_android,
-              unavailable: _inAppAvailable == false,
+              unavailable: _inAppAvailable == false ||
+                  (discount.requiresPartnerPrice && discount.percentage >= 100),
             ),
             const SizedBox(height: 12),
             _buildPaymentMethodCard(

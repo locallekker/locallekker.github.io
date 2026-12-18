@@ -84,7 +84,17 @@ Below 620 logical pixels wide, Home uses a compact featured-deal carousel,
 a two-column shortcut grid and a single-line area selector. The layout fills
 the available screen height, with smaller cards on short phones. Members keep
 their QR, messages, profile and savings actions; guests see a compact sign-in
-prompt. Five randomly selected active deals rotate on each launch.
+prompt. All active deals rotate in a randomized order on each launch, with no
+five-deal limit.
+Featured cards are tappable and open the selected deal's existing request,
+booking or website flow after checking current availability. Rotation pauses
+while browsing the selected deal and resumes when returning to Home.
+Fixed-amount featured offers show their amount-off badge without a duplicate
+savings line. Percentage offers retain their calculated monetary savings.
+Partner-priced percentage badges say "X% off selected item"; the request screen
+still explains that the partner must confirm the price before payment.
+Full-height compact category cards place new-deal badges in the upper-left
+corner, keeping their text and counts clear of the card edges.
 Normal phone layouts are tested for zero vertical scroll at 320 x 640 and
 390 x 844. Large accessibility text or extra promotions/payment notices may
 still scroll rather than clipping controls. Wider and embedded layouts retain
@@ -105,6 +115,53 @@ deal has been reviewed, older app versions cannot edit it or submit requests
 against it; members and partners must update and reopen the deal. Do not retry
 or alter unresolved live payments merely to test category changes.
 
+## Deal redemption pricing
+
+The redemption form identifies the selected deal. A set-menu bill must include
+the normal price of every claimed menu; percentage discounts apply only to the
+eligible amount. Buy/get savings include the value of the free item. Partner QR
+birthday eligibility is checked against the scanned member.
+Item request breakdowns distinguish the original unit price from the discounted
+unit price and quantity-adjusted total. Weighted prices are shown per kilogram;
+buy/get purchase prices do not include the free gift's value.
+
+Test the pricing migrations on a disposable database before deployment, then
+coordinate them with the updated app release. Older app versions may show an
+outdated quote or have their redemption rejected after the server changes.
+Run `supabase/tests/partner_qr_redemption_pricing.sql` against the migrated
+test database; it rolls back its fixtures.
+
+Partner-priced percentage requests use
+`20261210200000_partner_priced_percentage_requests.sql`. The partner approves a
+price before the member can pay, and free deals use in-store redemption. Run
+`supabase/tests/partner_priced_authorizations.sql` against a disposable migrated
+database, including the durable deal-payment migration. Older clients submit a
+price themselves and cannot request these deals once the migration is applied;
+coordinate the app, notification functions, and database release accordingly.
+The rollout requires older members to update for affected requests; ordinary
+compatible deals should remain available. The SQL regression checks rejection
+of an old-style priced request and acceptance of a standard-deal request.
+Verify the published old app displays the update message before deployment.
+Existing requests retain their original pricing flow.
+
+Partner QR redemptions create receipts for the member and partner in the same
+database transaction as the redemption using
+`20261211200000_partner_qr_receipts.sql`. Receipt creation failure rolls the
+redemption back. This migration does not backfill historical redemptions;
+review those records separately before issuing missing receipts. Test the
+trigger and retry behavior on a disposable production-matching schema before
+deployment.
+
+New qualifying-gift buy/get deals may specify an item or a minimum spend and
+an optional gift value. If the purchase price is unknown, the partner supplies
+it for member confirmation; an unvalued gift has no monetary saving displayed.
+Gift cards show the purchase price or minimum spend in green with the gift name,
+such as "R5000.00 + Chopping board", adding "valued at R..." when valued.
+Existing buy/get offers keep their original interpretation. Deploy the gift
+validation and review migrations with the pricing migration and updated app;
+test known-price, partner-priced and minimum-spend gifts before release.
+Older clients cannot safely create or request the new gift model.
+
 ## Member QR validity
 
 Membership expiry and QR payload expiry are separate. A permanent TP membership
@@ -118,6 +175,70 @@ This client fix requires an app release; existing installations must reopen thei
 QR after a support-side repair.
 
 ## Promotional signup continuation
+
+Member signup requires name, surname, province, city and contact details,
+but not suburb, date of birth, gender, ethnicity or street address. Members can add the
+optional details later in their profile; date of birth is needed for birthday
+deal eligibility. Existing optional profile details must be preserved when a
+member resumes signup.
+
+The member signup province dropdown only includes provinces represented by
+active deal cities or the active-deal partner catalogue, using the existing
+signup city-to-province mapping. Location loading failures show a retry action
+rather than offering every province. The city dropdown only includes active-deal
+cities within the selected province; changing province clears the city selection.
+Suburb can be added later in the member profile and existing suburb details are
+preserved when resuming signup. This needs an app/web release, not a database
+migration.
+
+Member signup requests the email verification code as soon as the member
+chooses **Create Account**. A failed request remains visible and can be
+retried. The password stays in the signup form until email verification and is
+then sent to Supabase Auth as a password update, not as user metadata. If that
+update fails, signup does not continue to payment. After OTP verification,
+Supabase's exact `same_password` response means the requested password is
+already set and does not block continuation for the verified session.
+Rate-limited send requests remain errors rather than displaying a false
+"OTP sent" state. Email addresses are normalized for sending and verification.
+
+Android member signup can receive a code through a verified HTTPS App Link.
+The app fills the matching email's code but does not verify it until the member
+presses **Verify**. If the app was closed, the member re-enters any lost signup
+details and password; these are not saved by the link. If the link cannot open
+the app, the email code remains available for manual entry. Supabase determines
+whether the code is valid or expired.
+
+This flow requires a coordinated release, not just an app build:
+
+1. Publish `web/.well-known/assetlinks.json` and the `web/signup-otp/` fallback,
+   then verify the hosted association against the Play app-signing certificate.
+   The included fingerprint must be rechecked if the Play signing key changes.
+2. Allow `https://locallekker.github.io/signup-otp/` in Supabase Auth's redirect
+   allowlist. Release and test the Android app through a Play testing track.
+3. Only after compatible clients and the website are available, conditionally
+   make the displayed code a link in the applicable Supabase signup and Magic
+   Link / OTP templates. Preserve the existing manual code for other clients.
+   For example, replace the existing token display with:
+
+   ```html
+   {{ if eq .RedirectTo "https://locallekker.github.io/signup-otp/" }}
+   <a href="https://locallekker.github.io/signup-otp/#email_hex={{ printf "%x" .Email }}&amp;code={{ .Token }}">{{ .Token }}</a>
+   {{ else }}
+   {{ .Token }}
+   {{ end }}
+   ```
+
+   Validate actual template rendering and redirect matching in a test project
+   before production, including addresses with `+`. Do not enable email link
+   click tracking: the URL fragment contains the one-time code and the email
+   encoded as UTF-8 hex (not encrypted). Encoding also prevents the Auth SDK
+   from misidentifying an email containing `access_token` as an auth callback.
+   If a template also contains Supabase's confirmation link, hide it for this
+   redirect so it cannot consume the code before the member presses Verify;
+   preserve it for existing clients.
+   Test Gmail and other email apps, Android association, warm and cold starts,
+   wrong accounts, resend, expiry and the browser fallback on real devices.
+   Neither the template nor Supabase settings are changed by an app deployment.
 
 Completing signup or choosing **Accept & Proceed to Payment** explicitly opens
 the membership activation screen for a member who is not yet active. That screen

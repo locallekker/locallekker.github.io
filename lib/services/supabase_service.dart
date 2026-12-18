@@ -7,6 +7,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter/foundation.dart';
 import '../features/member/member_terms_content.dart';
 import 'cache_service.dart';
+import 'deep_link_service.dart';
 import 'guest_analytics_service.dart';
 import 'payment_status_service.dart';
 
@@ -104,14 +105,6 @@ class SupabaseService {
         password: password,
         data: userMetadata,
       );
-
-      // Log the response for easier debugging of email/otp delivery issues
-      try {
-        _logger.i('SupabaseService.signUp: response.user=${resp.user}');
-        _logger.i('SupabaseService.signUp: response.session=${resp.session}');
-      } catch (_) {
-        // best-effort logging; do not throw from logging
-      }
 
       return resp;
     } catch (e) {
@@ -792,8 +785,10 @@ class SupabaseService {
     required String method,
     bool isForSignIn = false,
     bool isResumeSignup = false,
+    bool useMemberSignupLink = false,
     Map<String, dynamic>? userMetadata,
   }) async {
+    final normalizedEmail = email.trim().toLowerCase();
     try {
       if (method == 'sms') {
         final normalizedPhone = _normalizeSmsPhone(phone);
@@ -806,7 +801,7 @@ class SupabaseService {
       } else if (isForSignIn) {
         // For sign-in OTP, use signInWithOtp which sends OTP without creating account
         await client.auth.signInWithOtp(
-          email: email,
+          email: normalizedEmail,
           shouldCreateUser: false, // Don't create user if they don't exist
         );
         _logger.i('Sign-in OTP sent to: $email');
@@ -815,17 +810,21 @@ class SupabaseService {
         // re-send the verification OTP without creating a duplicate user.
         // Pass updated metadata so any edited profile fields propagate.
         await client.auth.signInWithOtp(
-          email: email,
+          email: normalizedEmail,
           shouldCreateUser: false,
           data: userMetadata,
+          emailRedirectTo:
+              useMemberSignupLink ? DeepLinkService.signupOtpRedirectUrl : null,
         );
         _logger.i('Resume-signup OTP sent to: $email');
       } else {
         // For signup OTP, use signInWithOtp which creates account and sends 6-digit OTP
         await client.auth.signInWithOtp(
-          email: email,
+          email: normalizedEmail,
           shouldCreateUser: true, // Create user if they don't exist
           data: userMetadata,
+          emailRedirectTo:
+              useMemberSignupLink ? DeepLinkService.signupOtpRedirectUrl : null,
         );
         _logger.i('Sign-up OTP sent to: $email');
       }
@@ -876,7 +875,7 @@ class SupabaseService {
               type: otpType,
             )
           : await client.auth.verifyOTP(
-              email: email,
+              email: email.trim().toLowerCase(),
               token: otp,
               type: otpType,
             );
@@ -1071,17 +1070,6 @@ class SupabaseService {
         print('🔐 SupabaseService.createUserProfile: userData=$userData');
       }
 
-      // Check current authentication state
-      final authUser = client.auth.currentUser;
-      if (kDebugMode) {
-        print('🔐 SupabaseService.createUserProfile: authUser=$authUser');
-      }
-      if (kDebugMode) {
-        print(
-          '🔐 SupabaseService.createUserProfile: authUser?.userMetadata=${authUser?.userMetadata}',
-        );
-      }
-
       // Use direct table access instead of RPC to avoid permission issues
       if (kDebugMode) {
         print(
@@ -1091,11 +1079,6 @@ class SupabaseService {
 
       // Get the user type from metadata to determine the correct role
       final currentUser = client.auth.currentUser;
-      if (kDebugMode) {
-        print(
-          '🔐 SupabaseService.createUserProfile: currentUser: $currentUser',
-        );
-      }
       if (kDebugMode) {
         print(
           '🔐 SupabaseService.createUserProfile: currentUser.id: ${currentUser?.id}',

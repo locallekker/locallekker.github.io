@@ -31,11 +31,34 @@ void main() {
     expect(q.total, 470);
   });
 
+  test('rounds half-cent restaurant percentage savings like the database', () {
+    final quote = cfg(RestaurantDealType.foodPercent, {'percentage': 10})
+        .quote(const RestaurantDealInputs(billTotal: 1.45));
+    expect(quote.discount, 0.15);
+    expect(quote.total, 1.30);
+  });
+
+  test('fractional restaurant percentages are displayed accurately', () {
+    final config = cfg(RestaurantDealType.foodPercent, {'percentage': 10.55});
+    final quote = config.quote(const RestaurantDealInputs(billTotal: 100));
+    expect(config.headline, '10.55% off food');
+    expect(quote.summary, '10.55% off R100.00 food');
+    expect(quote.discount, 10.55);
+  });
+
   test('2-for-1 respects max free', () {
     final q = cfg(RestaurantDealType.bogo,
             {'item_price': 95, 'buy_qty': 1, 'free_qty': 1, 'max_free': 2})
         .quote(const RestaurantDealInputs(billTotal: 600, itemQty: 5));
     expect(q.discount, 190);
+  });
+
+  test('BOGO badge reflects the configured purchase and free quantities', () {
+    expect(cfg(RestaurantDealType.bogo, {}).badge, '2-for-1');
+    expect(
+      cfg(RestaurantDealType.bogo, {'buy_qty': 3, 'free_qty': 2}).badge,
+      'Buy 3 get 2 free',
+    );
   });
 
   group('BOGO pricing modes', () {
@@ -189,9 +212,20 @@ void main() {
     expect(c.isWithinBirthdayWindow(DateTime(1996, 10, 29), now), isFalse);
   });
 
+  test('set menus require the bill to include their normal price', () {
+    final menu = cfg(RestaurantDealType.setMenu, {'set_price': 60, 'normal_price': 80});
+    expect(menu.quote(const RestaurantDealInputs(billTotal: 60, menuQty: 1)).error, isNotNull);
+    final q = menu.quote(const RestaurantDealInputs(billTotal: 80, menuQty: 1));
+    expect(q.discount, 20);
+    expect(q.total, 60);
+    final multiple = menu.quote(const RestaurantDealInputs(billTotal: 170, menuQty: 2));
+    expect(multiple.discount, 40);
+    expect(multiple.total, 130);
+  });
+
   test('discount never exceeds bill', () {
-    final q = cfg(RestaurantDealType.setMenu, {'set_price': 100, 'normal_price': 500})
-        .quote(const RestaurantDealInputs(billTotal: 300, menuQty: 2));
+    final q = cfg(RestaurantDealType.birthday, {'free_item_value': 500})
+        .quote(const RestaurantDealInputs(billTotal: 300));
     expect(q.discount, 300);
   });
 }

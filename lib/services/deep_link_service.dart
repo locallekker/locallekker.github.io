@@ -1,8 +1,19 @@
-import 'package:app_links/app_links.dart';
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 
+class SignupOtpLink {
+  const SignupOtpLink({required this.email, required this.code});
+
+  final String email;
+  final String code;
+}
+
 class DeepLinkService {
+  static const signupOtpRedirectUrl =
+      'https://locallekker.github.io/signup-otp/';
   static final DeepLinkService _instance = DeepLinkService._internal();
   factory DeepLinkService() => _instance;
   DeepLinkService._internal();
@@ -11,8 +22,21 @@ class DeepLinkService {
   StreamSubscription? _sub;
   final StreamController<String?> _linkController =
       StreamController<String?>.broadcast();
+  final StreamController<SignupOtpLink> _signupOtpController =
+      StreamController<SignupOtpLink>.broadcast();
+  SignupOtpLink? _pendingSignupOtp;
+  bool signupPageOpen = false;
 
   Stream<String?> get linkStream => _linkController.stream;
+  Stream<SignupOtpLink> get signupOtpStream => _signupOtpController.stream;
+  SignupOtpLink? get pendingSignupOtp => _pendingSignupOtp;
+
+  SignupOtpLink? takeSignupOtp(String email) {
+    final link = _pendingSignupOtp;
+    if (link == null || link.email != email.trim().toLowerCase()) return null;
+    _pendingSignupOtp = null;
+    return link;
+  }
 
   bool _isAuthCallback(Uri uri) {
     return uri.host == 'auth' && uri.path == '/callback';
@@ -48,7 +72,7 @@ class DeepLinkService {
 
     if (kDebugMode) {
       print(
-        'DeepLinkService: Inspect URI for reset - uri=$uri, code=${code != null}, accessToken=${accessToken != null}, type=$type',
+        'DeepLinkService: Inspecting link for password reset',
       );
     }
 
@@ -95,10 +119,6 @@ class DeepLinkService {
 
       final link = await _appLinks.getInitialLink();
 
-      if (kDebugMode) {
-        print('DeepLinkService: Initial link = $link');
-      }
-
       final urisToCheck = <Uri>[];
       if (link != null) {
         urisToCheck.add(Uri.parse(link.toString()));
@@ -111,14 +131,6 @@ class DeepLinkService {
       }
 
       for (final uri in urisToCheck) {
-        if (kDebugMode) {
-          print(
-            'DeepLinkService: Parsed URI - host: ${uri.host}, path: ${uri.path}',
-          );
-          print('DeepLinkService: URI fragment: ${uri.fragment}');
-          print('DeepLinkService: URI query params: ${uri.queryParameters}');
-        }
-
         final resetData = _extractPasswordResetDataFromUri(uri);
         if (resetData != null) {
           if (kDebugMode) {
@@ -161,11 +173,47 @@ class DeepLinkService {
 
   void _handleDeepLink(String link) {
     if (kDebugMode) {
-      print('DeepLinkService: Handling deep link: $link');
+      print('DeepLinkService: Handling deep link');
     }
 
     // Parse the URL to extract authentication tokens
     final uri = Uri.parse(link);
+
+    if (uri.scheme == 'https' &&
+        uri.host == 'locallekker.github.io' &&
+        uri.path == '/signup-otp/') {
+      try {
+        final parameters = Uri.splitQueryString(uri.fragment);
+        final emailHex = parameters['email_hex'];
+        String? email;
+        if (emailHex != null &&
+            emailHex.length <= 640 &&
+            emailHex.length.isEven &&
+            RegExp(r'^[0-9a-fA-F]+$').hasMatch(emailHex)) {
+          final bytes = <int>[
+            for (var i = 0; i < emailHex.length; i += 2)
+              int.parse(emailHex.substring(i, i + 2), radix: 16),
+          ];
+          email = utf8.decode(bytes).trim().toLowerCase();
+        }
+        final code = parameters['code'];
+        if (email != null &&
+            email.length <= 320 &&
+            RegExp(r'^[^@]+@[^@]+\.[^@]+$').hasMatch(email) &&
+            code != null &&
+            RegExp(r'^\d{6}$').hasMatch(code)) {
+          final signupLink = SignupOtpLink(email: email, code: code);
+          _pendingSignupOtp = signupLink;
+          _signupOtpController.add(signupLink);
+          _linkController.add('signup_otp');
+        } else {
+          _linkController.add('signup_otp_invalid');
+        }
+      } on FormatException {
+        _linkController.add('signup_otp_invalid');
+      }
+      return;
+    }
 
     if (_isSignupCompletion(uri)) {
       _linkController.add('signup_completion');
@@ -220,9 +268,7 @@ class DeepLinkService {
 
   void _handlePasswordReset(String accessToken, String? refreshToken) {
     if (kDebugMode) {
-      print(
-        'DeepLinkService: Handling password reset with token: $accessToken',
-      );
+      print('DeepLinkService: Handling password reset');
     }
 
     // Store the tokens for later use in password reset flow
@@ -232,9 +278,7 @@ class DeepLinkService {
 
   void _handleSignupConfirmation(String accessToken, String? refreshToken) {
     if (kDebugMode) {
-      print(
-        'DeepLinkService: Handling signup confirmation with token: $accessToken',
-      );
+      print('DeepLinkService: Handling signup confirmation');
     }
 
     // Store the tokens for later use
@@ -243,7 +287,7 @@ class DeepLinkService {
 
   void _handleInvite(String accessToken, String? refreshToken) {
     if (kDebugMode) {
-      print('DeepLinkService: Handling invite with token: $accessToken');
+      print('DeepLinkService: Handling invite');
     }
 
     // Store the tokens for later use
@@ -252,7 +296,7 @@ class DeepLinkService {
 
   void _handlePaymentCallback(Uri uri) {
     if (kDebugMode) {
-      print('DeepLinkService: Handling Paystack payment callback: $uri');
+      print('DeepLinkService: Handling Paystack payment callback');
     }
 
     // Extract payment reference from query parameters
@@ -272,6 +316,7 @@ class DeepLinkService {
   void dispose() {
     _sub?.cancel();
     _linkController.close();
+    _signupOtpController.close();
   }
 
   // Method to manually handle a deep link (useful for testing)

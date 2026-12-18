@@ -434,9 +434,15 @@ class DealApprovalPopupService {
                           final newPrice = deal.amount!;
                           final savingsFromField =
                               deal.appliedDiscountAmount ?? 0;
-                          final originalPrice =
-                              deal.memberEnteredPrice ??
-                              (newPrice + savingsFromField);
+                          final customData = deal.dealSnapshot?['custom_data'];
+                          final isQualifyingGift = customData is Map &&
+                              customData['pricing_model'] ==
+                                  'qualifying_gift_v1';
+                          final originalPrice = deal.requiresPartnerPrice ||
+                                  isQualifyingGift
+                              ? newPrice + savingsFromField
+                              : deal.memberEnteredPrice ??
+                                  (newPrice + savingsFromField);
                           final totalSavings = savingsFromField > 0
                               ? savingsFromField
                               : (originalPrice - newPrice);

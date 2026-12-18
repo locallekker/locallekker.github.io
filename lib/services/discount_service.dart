@@ -113,12 +113,19 @@ class DiscountService {
   /// Currently returns exact city matches, but can be enhanced for nearby areas
   /// Get all distinct cities from businesses and active deals
   /// Returns a sorted list of unique city names for the area filter
-  Future<List<String>> getAvailableCities() async {
+  Future<List<String>> getAvailableCities({
+    bool activeDealsOnly = false,
+    bool rethrowErrors = false,
+  }) async {
     try {
       // Fetch cities from businesses and deals in parallel
       final responses = await Future.wait([
         _supabase
-            .from(SupabaseService.instance.businessCatalogueTable)
+            .from(
+              activeDealsOnly
+                  ? 'guest_business_catalogue'
+                  : SupabaseService.instance.businessCatalogueTable,
+            )
             .select('city'),
         _supabase
             .from('trusted_partner_discounts')
@@ -144,6 +151,7 @@ class DiscountService {
       return sorted;
     } catch (e) {
       _logger.e('Failed to load available cities: $e');
+      if (rethrowErrors) rethrow;
       return [];
     }
   }

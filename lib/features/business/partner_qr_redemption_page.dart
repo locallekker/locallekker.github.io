@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/utils/deal_pricing.dart';
 import '../../models/discount.dart';
 import '../../models/restaurant_deal.dart';
 import '../../services/partner_qr_redemption_service.dart';
@@ -18,6 +19,8 @@ class _ConfirmedRedemption {
   final String memberName;
   final String dealName;
   final int? quantity;
+  final bool isWeightBased;
+  final bool isBillDiscount;
   final double totalDealPrice;
   final double savings;
   final DateTime confirmedAt;
@@ -26,6 +29,8 @@ class _ConfirmedRedemption {
     required this.memberName,
     required this.dealName,
     required this.quantity,
+    required this.isWeightBased,
+    required this.isBillDiscount,
     required this.totalDealPrice,
     required this.savings,
     required this.confirmedAt,
@@ -42,12 +47,14 @@ class PartnerQrRedemptionPage extends StatefulWidget {
   final String businessId;
   final String redemptionSessionId;
   final Map<String, dynamic> member;
+  final PartnerQrRedemptionService? service;
 
   const PartnerQrRedemptionPage({
     super.key,
     required this.businessId,
     required this.redemptionSessionId,
     required this.member,
+    this.service,
   });
 
   @override
@@ -58,7 +65,7 @@ class PartnerQrRedemptionPage extends StatefulWidget {
 class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   static const _green = Color(0xFF005846);
   static const _lightGreen = Color(0xFFE8F3EF);
-  final _service = PartnerQrRedemptionService();
+  late final _service = widget.service ?? PartnerQrRedemptionService();
 
   // Restaurant deals still need the bill total for their server-validated
   // calculations; all other deal types derive the bill automatically.
@@ -148,12 +155,16 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
 
   /// Regular (pre-deal) unit price used to derive the bill automatically.
   double _unitRegularPrice(Discount deal) {
+    if (deal.isQualifyingGift && deal.requiresPartnerPrice) {
+      final giftValue =
+          (deal.customData?['free_item_value'] as num?)?.toDouble() ?? 0;
+      return _number(_manualPriceController) + giftValue;
+    }
     if (deal.isPercentItem && deal.requiresManualPrice) {
       return _number(_manualPriceController);
     }
     if (deal.isBuyGet) {
-      final buyPrice = (deal.customData?['buy_item_price'] as num?)?.toDouble();
-      return buyPrice ?? deal.itemPrice;
+      return deal.buyGetRegularPrice;
     }
     return deal.itemPrice;
   }
@@ -163,8 +174,13 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   double _autoBillTotal(Discount deal) {
     if (deal.restaurantConfig != null) return _number(_billController);
     if (deal.isBillDiscount) return _number(_eligibleAmountController);
-    final units = deal.isWeightBased ? _quantity / 1000 : _quantity.toDouble();
-    return _unitRegularPrice(deal) * units;
+    final unitPrice = _unitRegularPrice(deal);
+    if (!unitPrice.isFinite || unitPrice < 0) return 0;
+    return quantityPrice(
+      unitPrice,
+      quantity: _quantity,
+      divisor: deal.isWeightBased ? 1000 : 1,
+    );
   }
 
   RestaurantDealInputs? _restaurantInputs(Discount deal) {
@@ -232,7 +248,7 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     if (deal.isBillDiscount) {
       return _eligibleAmountController.text.trim().isNotEmpty;
     }
-    if (deal.isPercentItem && deal.requiresManualPrice) {
+    if (deal.requiresPartnerPrice) {
       return _manualPriceController.text.trim().isNotEmpty;
     }
     return true;
@@ -306,6 +322,8 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
           quantity: deal.restaurantConfig == null && !deal.isBillDiscount
               ? _quantity
               : null,
+          isWeightBased: deal.isWeightBased,
+          isBillDiscount: deal.isBillDiscount,
           totalDealPrice: quote.total,
           savings: quote.discount,
           confirmedAt: DateTime.now(),
@@ -493,7 +511,9 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
                   deal.name,
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-                subtitle: Text(_dealPriceLine(deal)),
+                subtitle: Text(
+                  '${_dealPriceLine(deal)}\n${selected ? 'Selected' : 'Tap to select'}',
+                ),
                 trailing: selected
                     ? const Icon(Icons.check_circle, color: _green)
                     : const Icon(Icons.chevron_right),
@@ -539,7 +559,8 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
     final step = deal.isWeightBased ? 100 : 1;
     final minimum = deal.isWeightBased ? 100 : 1;
     final maximum = deal.isWeightBased ? 200000 : 200;
-    final lockedToOne = deal.isOnceOff && !deal.isWeightBased;
+    final lockedToOne = (deal.isOnceOff && !deal.isWeightBased) ||
+        (deal.isQualifyingGift && deal.minimumSpend != null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -588,7 +609,9 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
         if (lockedToOne) ...[
           const SizedBox(height: 4),
           Text(
-            'This one-time deal can only be redeemed once.',
+            deal.minimumSpend != null
+                ? 'Enter the total for one qualifying purchase.'
+                : 'This one-time deal can only be redeemed once.',
             style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
           ),
         ],
@@ -665,7 +688,7 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
   }
 
   Widget _dealInputs(Discount deal) {
-    final isManualPrice = deal.isPercentItem && deal.requiresManualPrice;
+    final isManualPrice = deal.requiresPartnerPrice;
     final isRestaurant = deal.restaurantConfig != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -681,11 +704,18 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
             _eligibleAmountController,
             hint: 'Amount the discount applies to',
           ),
+          const SizedBox(height: 4),
+          const Text('Other purchases are not included in this total.'),
         ] else ...[
           _quantityStepper(deal),
           if (isManualPrice) ...[
             const SizedBox(height: 12),
-            _moneyField('Regular price per item', _manualPriceController),
+            _moneyField(
+              deal.minimumSpend != null
+                  ? 'Total qualifying purchase'
+                  : 'Regular price per item',
+              _manualPriceController,
+            ),
           ],
         ],
         const SizedBox(height: 12),
@@ -730,9 +760,17 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (showPerItem) ...[
-              _breakdownRow('Regular price per item', _money(unitRegular)),
-              _breakdownRow('Deal price per item', _money(unitDeal)),
+            if (showPerItem && quote.discount > 0) ...[
+              _breakdownRow(
+                deal.isBuyGet
+                    ? 'Regular price per bundle'
+                    : 'Regular price per item',
+                _money(unitRegular),
+              ),
+              _breakdownRow(
+                deal.isBuyGet ? 'Deal price per bundle' : 'Deal price per item',
+                _money(unitDeal),
+              ),
               const Divider(height: 16),
             ],
             if (quote.summary.isNotEmpty) ...[
@@ -742,41 +780,50 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
               ),
               const SizedBox(height: 8),
             ],
+            if (quote.discount > 0)
+              _breakdownRow(
+                deal.isBillDiscount ? 'Eligible amount' : 'Total regular price',
+                _money(quote.billTotal),
+              ),
             _breakdownRow(
-              deal.isBillDiscount ? 'Eligible amount' : 'Total regular price',
-              _money(quote.billTotal),
+              deal.isBillDiscount
+                  ? 'Discounted eligible amount'
+                  : 'Total deal price',
+              _money(quote.total),
+              bold: true,
             ),
-            _breakdownRow('Total deal price', _money(quote.total), bold: true),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: _lightGreen,
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Member savings',
-                    style: TextStyle(
-                      color: _green,
-                      fontWeight: FontWeight.bold,
+            if (quote.discount > 0) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: _lightGreen,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Member savings',
+                      style: TextStyle(
+                        color: _green,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                  Text(
-                    _money(quote.discount),
-                    style: const TextStyle(
-                      color: _green,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
+                    Text(
+                      _money(quote.discount),
+                      style: const TextStyle(
+                        color: _green,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -847,12 +894,17 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
                     _breakdownRow('Member', confirmation.memberName),
                     _breakdownRow('Deal', confirmation.dealName),
                     if (confirmation.quantity != null)
-                      _breakdownRow('Quantity', '${confirmation.quantity}'),
+                      _breakdownRow(
+                        confirmation.isWeightBased ? 'Weight' : 'Quantity',
+                        '${confirmation.quantity}${confirmation.isWeightBased ? ' g' : ''}',
+                      ),
                     _breakdownRow(
-                      'Total deal price',
+                      confirmation.isBillDiscount
+                          ? 'Discounted eligible amount'
+                          : 'Total deal price',
                       _money(confirmation.totalDealPrice),
                     ),
-                    Container(
+                    if (confirmation.savings > 0) Container(
                       margin: const EdgeInsets.symmetric(vertical: 4),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
@@ -979,6 +1031,14 @@ class _PartnerQrRedemptionPageState extends State<PartnerQrRedemptionPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              const Text(
+                                'Selected deal',
+                                style: TextStyle(
+                                  color: _green,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
                               Text(
                                 deal.name,
                                 style: const TextStyle(

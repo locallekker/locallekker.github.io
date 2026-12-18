@@ -759,12 +759,18 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                             ? 'Booking Deal - opens partner booking page'
                             : discount.isRestaurantDeal
                             ? '${discount.restaurantType?.label ?? 'Restaurant Deal'} - ${discount.discountDisplay}'
+                            : discount.isQualifyingGift
+                            ? discount.minimumSpend != null
+                                  ? 'Spend R${discount.minimumSpend!.toStringAsFixed(2)} or more'
+                                  : discount.requiresPartnerPrice
+                                  ? '${discount.customData?['buy_item_name']} - price confirmed by partner'
+                                  : '${discount.customData?['buy_item_name']} - R${discount.dealPrice.toStringAsFixed(2)}'
                             : discount.isBuyGet
                             ? '${discount.customData?['buy_item_name'] ?? discount.itemName} + ${discount.customData?['free_item_name'] ?? 'Free Item'} - R${discount.dealPrice.toStringAsFixed(2)}'
                             : discount.isPercentItem
-                            ? '${discount.itemName} - ${discount.percentage.toStringAsFixed(0)}% off'
+                            ? '${discount.itemName} - ${discount.percentageDisplay}% off'
                             : discount.isBillDiscount
-                            ? 'Bill Discount - ${discount.percentage.toStringAsFixed(0)}% off'
+                            ? 'Bill Discount - ${discount.percentageDisplay}% off'
                             : isWeightBased
                             ? '${discount.itemName} - R${discount.itemPrice.toStringAsFixed(2)}/kg → R${discount.dealPrice.toStringAsFixed(2)}/kg'
                             : '${discount.itemName} - R${discount.itemPrice.toStringAsFixed(2)} → R${discount.dealPrice.toStringAsFixed(2)}',
@@ -782,10 +788,16 @@ class _DiscountManagementPageState extends State<DiscountManagementPage> {
                             ? (_isAdminContext
                                   ? '${_redirectClickCounts[discount.id] ?? 0} booking clicks'
                                   : 'Managed by Local Lekker')
+                            : discount.isQualifyingGift
+                            ? discount.savings > 0
+                                  ? 'Get ${discount.customData?['free_item_name']} free (Save R${discount.savings.toStringAsFixed(2)})'
+                                  : 'Get ${discount.customData?['free_item_name']} free'
                             : discount.isBuyGet
                             ? 'Get ${discount.customData?['free_item_name'] ?? 'Free Item'} free (Save R${discount.savings.toStringAsFixed(2)})'
                             : discount.isPercentItem
-                            ? 'Member enters item price at checkout'
+                            ? discount.requiresManualPrice
+                                  ? 'Partner confirms the item price'
+                                  : 'Applied to the listed item price'
                             : discount.isBillDiscount
                             ? 'Applied to total bill at scan time'
                             : isWeightBased
@@ -901,6 +913,110 @@ enum DiscountType {
   freeDelivery,
 }
 
+class _QualifyingGiftFields extends StatelessWidget {
+  const _QualifyingGiftFields({
+    required this.buyName,
+    required this.buyPrice,
+    required this.minimumSpend,
+    required this.giftName,
+    required this.giftValue,
+    required this.isMinimumSpend,
+    required this.onModeChanged,
+  });
+
+  final TextEditingController buyName;
+  final TextEditingController buyPrice;
+  final TextEditingController minimumSpend;
+  final TextEditingController giftName;
+  final TextEditingController giftValue;
+  final bool isMinimumSpend;
+  final ValueChanged<bool> onModeChanged;
+
+  String? _moneyValidator(String? value, {required bool required}) {
+    final text = value?.trim() ?? '';
+    if (text.isEmpty) return required ? 'Enter an amount' : null;
+    final amount = double.tryParse(text);
+    if (amount == null || !amount.isFinite || amount <= 0 ||
+        amount > 100000 ||
+        (amount * 100 - (amount * 100).round()).abs() > 0.000001) {
+      return 'Enter a valid amount with at most two decimal places';
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          DropdownButtonFormField<bool>(
+            value: isMinimumSpend,
+            decoration: const InputDecoration(labelText: 'Qualifying purchase'),
+            items: const [
+              DropdownMenuItem(value: false, child: Text('Buy an item')),
+              DropdownMenuItem(value: true, child: Text('Spend a minimum amount')),
+            ],
+            onChanged: (value) {
+              if (value != null) onModeChanged(value);
+            },
+          ),
+          const SizedBox(height: 12),
+          if (isMinimumSpend)
+            TextFormField(
+              controller: minimumSpend,
+              decoration: const InputDecoration(
+                labelText: 'Minimum spend (R)',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              validator: (value) => _moneyValidator(value, required: true),
+            )
+          else ...[
+            TextFormField(
+              controller: buyName,
+              decoration: const InputDecoration(
+                labelText: 'Item the member buys',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) =>
+                  (value?.trim().isEmpty ?? true) ? 'Enter the item name' : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: buyPrice,
+              decoration: const InputDecoration(
+                labelText: 'Purchase price (R, optional)',
+                helperText: 'Leave blank for the partner to confirm the price.',
+                border: OutlineInputBorder(),
+              ),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              validator: (value) => _moneyValidator(value, required: false),
+            ),
+          ],
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: giftName,
+            decoration: const InputDecoration(
+              labelText: 'Free item',
+              border: OutlineInputBorder(),
+            ),
+            validator: (value) =>
+                (value?.trim().isEmpty ?? true) ? 'Enter the free item' : null,
+          ),
+          const SizedBox(height: 12),
+          TextFormField(
+            controller: giftValue,
+            decoration: const InputDecoration(
+              labelText: 'Free item value (R, optional)',
+              helperText: 'Leave blank if its value is unknown.',
+              border: OutlineInputBorder(),
+            ),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            validator: (value) => _moneyValidator(value, required: false),
+          ),
+        ],
+      );
+}
+
 class _AddDiscountDialogState extends State<AddDiscountDialog> {
   final _formKey = GlobalKey<FormState>();
   final _scrollController = ScrollController();
@@ -919,6 +1035,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
   // Buy-Get & Percent-Item specific controllers
   final _buyItemNameController = TextEditingController();
   final _buyItemPriceController = TextEditingController();
+  final _minimumSpendController = TextEditingController();
   final _freeItemNameController = TextEditingController();
   final _freeItemPriceController = TextEditingController();
   final _totalBuyGetPriceController = TextEditingController();
@@ -927,6 +1044,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
 
   DiscountType _selectedType = DiscountType.none;
   bool _isOnceOff = false;
+  bool _isMinimumSpend = false;
   String _selectedCategory = 'Other';
   bool _offersDelivery = false;
   double _itemPrice = 0.0;
@@ -977,6 +1095,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
     _billDiscountTotalController.dispose();
     _buyItemNameController.dispose();
     _buyItemPriceController.dispose();
+    _minimumSpendController.dispose();
     _freeItemNameController.dispose();
     _freeItemPriceController.dispose();
     _totalBuyGetPriceController.dispose();
@@ -1320,90 +1439,15 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
 
                         // BUY-GET DEAL FIELDS
                         if (_selectedType == DiscountType.buyGet) ...[
-                          const Text(
-                            'Buy Item',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextFormField(
-                            controller: _buyItemNameController,
-                            decoration: const InputDecoration(
-                              labelText: 'Item Name (what member buys)',
-                              hintText: 'e.g., Coffee',
-                              border: OutlineInputBorder(),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please enter item name';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _buyItemPriceController,
-                            decoration: const InputDecoration(
-                              labelText: 'Normal Price (R)',
-                              hintText: 'e.g., 75.00',
-                              border: OutlineInputBorder(),
-                            ),
-                            keyboardType: TextInputType.number,
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please enter price';
-                              }
-                              final price = double.tryParse(value);
-                              if (price == null || price <= 0) {
-                                return 'Enter valid price';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 16),
-                          const Text(
-                            'Free Item',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          TextFormField(
-                            controller: _freeItemNameController,
-                            decoration: const InputDecoration(
-                              labelText: 'Item Name (what member gets free)',
-                              hintText: 'e.g., Pastry',
-                              border: OutlineInputBorder(),
-                            ),
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please enter free item name';
-                              }
-                              return null;
-                            },
-                          ),
-                          const SizedBox(height: 12),
-                          TextFormField(
-                            controller: _freeItemPriceController,
-                            decoration: const InputDecoration(
-                              labelText: 'Normally Costs (R)',
-                              hintText: 'e.g., 45.00',
-                              border: OutlineInputBorder(),
-                            ),
-                            keyboardType: TextInputType.number,
-                            validator: (value) {
-                              if (value == null || value.isEmpty) {
-                                return 'Please enter free item value';
-                              }
-                              final price = double.tryParse(value);
-                              if (price == null || price <= 0) {
-                                return 'Enter valid price';
-                              }
-                              return null;
-                            },
+                          _QualifyingGiftFields(
+                            buyName: _buyItemNameController,
+                            buyPrice: _buyItemPriceController,
+                            minimumSpend: _minimumSpendController,
+                            giftName: _freeItemNameController,
+                            giftValue: _freeItemPriceController,
+                            isMinimumSpend: _isMinimumSpend,
+                            onModeChanged: (value) =>
+                                setState(() => _isMinimumSpend = value),
                           ),
                           const SizedBox(height: 12),
                         ],
@@ -1411,7 +1455,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                         // PERCENT-ITEM DEAL FIELDS
                         if (_selectedType == DiscountType.percentItem) ...[
                           const Text(
-                            'Member will enter the item price when requesting. Discount will be applied as a percentage off that price.',
+                            'You will enter the item price when approving the member\'s request. The percentage discount will be applied to that price.',
                             style: TextStyle(
                               fontSize: 13,
                               color: Colors.grey,
@@ -1433,6 +1477,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                               }
                               final percent = double.tryParse(value);
                               if (percent == null ||
+                                  !percent.isFinite ||
                                   percent <= 0 ||
                                   percent > 100) {
                                 return 'Enter valid percentage (1-100)';
@@ -1773,19 +1818,22 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                                         ),
                                         const SizedBox(height: 4),
                                         Text(
-                                          'Buy: ${_buyItemNameController.text.isEmpty ? 'Item' : _buyItemNameController.text} (R${_buyItemPriceController.text.isEmpty ? '0.00' : _buyItemPriceController.text})',
+                                          _isMinimumSpend
+                                              ? 'Minimum spend: R${_minimumSpendController.text}'
+                                              : 'Buy: ${_buyItemNameController.text.isEmpty ? 'Item' : _buyItemNameController.text}',
                                           style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                             color: Colors.green,
                                           ),
                                         ),
                                         Text(
-                                          'Free: ${_freeItemNameController.text.isEmpty ? 'Item' : _freeItemNameController.text} (R${_freeItemPriceController.text.isEmpty ? '0.00' : _freeItemPriceController.text})',
+                                          'Free: ${_freeItemNameController.text.isEmpty ? 'Item' : _freeItemNameController.text}',
                                           style: const TextStyle(
                                             fontWeight: FontWeight.bold,
                                             color: Colors.green,
                                           ),
                                         ),
+                                        if (!_isMinimumSpend && _buyItemPriceController.text.isNotEmpty) ...[
                                         const SizedBox(height: 6),
                                         Row(
                                           mainAxisAlignment:
@@ -1796,7 +1844,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                                               style: TextStyle(fontSize: 12),
                                             ),
                                             Text(
-                                              'R${_buyItemPriceController.text.isEmpty ? '0.00' : _buyItemPriceController.text}',
+                                              'R${_buyItemPriceController.text}',
                                               style: const TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.bold,
@@ -1804,7 +1852,8 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                                             ),
                                           ],
                                         ),
-                                        Row(
+                                        ],
+                                        if (_freeItemPriceController.text.isNotEmpty) Row(
                                           mainAxisAlignment:
                                               MainAxisAlignment.spaceBetween,
                                           children: [
@@ -1816,7 +1865,7 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
                                               ),
                                             ),
                                             Text(
-                                              'R${_freeItemPriceController.text.isEmpty ? '0.00' : _freeItemPriceController.text}',
+                                              'R${_freeItemPriceController.text}',
                                               style: const TextStyle(
                                                 fontSize: 12,
                                                 fontWeight: FontWeight.bold,
@@ -2640,23 +2689,28 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
         fixedAmount = itemPrice - dealPricePerKg;
       } else if (_selectedType == DiscountType.buyGet) {
         dealType = 'buy_get';
-        final buyPrice = double.tryParse(_buyItemPriceController.text) ?? 0.0;
-        final freeValue = double.tryParse(_freeItemPriceController.text) ?? 0.0;
-        final totalPrice = buyPrice;
-
+        final buyPrice = _isMinimumSpend
+            ? null
+            : double.tryParse(_buyItemPriceController.text.trim());
+        final freeValue = double.tryParse(_freeItemPriceController.text.trim());
         customData = {
-          'buy_item_name': _buyItemNameController.text.trim(),
-          'buy_item_price': buyPrice,
+          'pricing_model': 'qualifying_gift_v1',
+          if (_isMinimumSpend)
+            'minimum_spend': double.parse(_minimumSpendController.text.trim())
+          else
+            'buy_item_name': _buyItemNameController.text.trim(),
+          if (buyPrice != null) 'buy_item_price': buyPrice,
           'free_item_name': _freeItemNameController.text.trim(),
-          'free_item_value': freeValue,
-          'total_price': totalPrice,
+          if (freeValue != null) 'free_item_value': freeValue,
         };
-        itemPrice = totalPrice;
+        itemPrice = buyPrice ?? 0;
+        fixedAmount = freeValue;
       } else if (_selectedType == DiscountType.percentItem) {
         dealType = 'percent_item';
         requiresManualPrice = true;
         percentage = double.tryParse(_percentDiscountController.text) ?? 0.0;
-        itemPrice = 0.0; // Will be entered by member
+        customData = {'percent_discount': percentage};
+        itemPrice = 0.0; // Will be entered by the partner.
       } else if (_selectedType == DiscountType.freeDelivery) {
         // No price reduction — the delivery itself is the benefit.
         dealType = 'free_delivery';
@@ -2690,8 +2744,11 @@ class _AddDiscountDialogState extends State<AddDiscountDialog> {
         'description': _descriptionController.text.trim(),
         'itemName': _selectedType == DiscountType.billDiscount
             ? 'Bill Discount'
-            : (_selectedType == DiscountType.buyGet
-                  ? '${_buyItemNameController.text.trim()} + ${_freeItemNameController.text.trim()}'
+            : (_selectedType == DiscountType.percentItem &&
+                    _itemNameController.text.trim().isEmpty
+                  ? 'Selected item'
+                  : _selectedType == DiscountType.buyGet
+                  ? '${_isMinimumSpend ? 'Purchase' : _buyItemNameController.text.trim()} + ${_freeItemNameController.text.trim()}'
                   : _itemNameController.text.trim()),
         'itemPrice': itemPrice,
         'percentage': percentage,
@@ -2760,12 +2817,14 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
   // Buy-Get & Percent-Item specific controllers
   final _buyItemNameController = TextEditingController();
   final _buyItemPriceController = TextEditingController();
+  final _minimumSpendController = TextEditingController();
   final _freeItemNameController = TextEditingController();
   final _freeItemPriceController = TextEditingController();
   final _percentDiscountController = TextEditingController();
 
   late DiscountType _selectedType;
   bool _isOnceOff = false;
+  bool _isMinimumSpend = false;
   late String _selectedCategory; // Deal category for edit
   late bool _offersDelivery;
   double _itemPrice = 0.0;
@@ -2817,14 +2876,17 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
         widget.discount.dealType == 'buy_get') {
       _selectedType = DiscountType.buyGet;
       if (widget.discount.customData != null) {
+        _isMinimumSpend = widget.discount.minimumSpend != null;
+        _minimumSpendController.text =
+            widget.discount.minimumSpend?.toString() ?? '';
         _buyItemNameController.text =
             widget.discount.customData!['buy_item_name'] ?? '';
         _buyItemPriceController.text =
-            (widget.discount.customData!['buy_item_price'] ?? 0).toString();
+            widget.discount.customData!['buy_item_price']?.toString() ?? '';
         _freeItemNameController.text =
             widget.discount.customData!['free_item_name'] ?? '';
         _freeItemPriceController.text =
-            (widget.discount.customData!['free_item_value'] ?? 0).toString();
+            widget.discount.customData!['free_item_value']?.toString() ?? '';
       }
     } else if (widget.discount.dealType == 'percentItem' ||
         widget.discount.dealType == 'percent_item') {
@@ -2914,6 +2976,7 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
     _billDiscountTotalController.dispose();
     _buyItemNameController.dispose();
     _buyItemPriceController.dispose();
+    _minimumSpendController.dispose();
     _freeItemNameController.dispose();
     _freeItemPriceController.dispose();
     _percentDiscountController.dispose();
@@ -3198,7 +3261,19 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
                 ],
 
                 // BUY-GET DEAL FIELDS
-                if (_selectedType == DiscountType.buyGet) ...[
+                if (_selectedType == DiscountType.buyGet &&
+                    (!widget.discount.isBuyGet || widget.discount.isQualifyingGift))
+                  _QualifyingGiftFields(
+                    buyName: _buyItemNameController,
+                    buyPrice: _buyItemPriceController,
+                    minimumSpend: _minimumSpendController,
+                    giftName: _freeItemNameController,
+                    giftValue: _freeItemPriceController,
+                    isMinimumSpend: _isMinimumSpend,
+                    onModeChanged: (value) =>
+                        setState(() => _isMinimumSpend = value),
+                  )
+                else if (_selectedType == DiscountType.buyGet) ...[
                   const Text(
                     'Buy Item',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
@@ -3284,7 +3359,7 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
                 // PERCENT-ITEM DEAL FIELDS
                 if (_selectedType == DiscountType.percentItem) ...[
                   const Text(
-                    'Member will enter the item price when requesting. Discount will be applied as a percentage off that price.',
+                    'You will enter the item price when approving the member\'s request. The percentage discount will be applied to that price.',
                     style: TextStyle(
                       fontSize: 13,
                       color: Colors.grey,
@@ -3305,7 +3380,10 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
                         return 'Please enter percentage';
                       }
                       final percent = double.tryParse(value);
-                      if (percent == null || percent <= 0 || percent > 100) {
+                      if (percent == null ||
+                          !percent.isFinite ||
+                          percent <= 0 ||
+                          percent > 100) {
                         return 'Enter valid percentage (1-100)';
                       }
                       return null;
@@ -4126,16 +4204,36 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
 
       Map<String, dynamic>? customData;
       if (_selectedType == DiscountType.buyGet) {
-        final buyPrice = double.tryParse(_buyItemPriceController.text) ?? 0.0;
-        final freeValue = double.tryParse(_freeItemPriceController.text) ?? 0.0;
-        itemPrice = buyPrice;
-        fixedAmount = freeValue;
-        customData = {
-          'buy_item_name': _buyItemNameController.text.trim(),
-          'buy_item_price': buyPrice,
-          'free_item_name': _freeItemNameController.text.trim(),
-          'free_item_value': freeValue,
-        };
+        if (widget.discount.isQualifyingGift || !widget.discount.isBuyGet) {
+          final buyPrice = _isMinimumSpend
+              ? null
+              : double.tryParse(_buyItemPriceController.text.trim());
+          final freeValue = double.tryParse(_freeItemPriceController.text.trim());
+          itemPrice = buyPrice ?? 0;
+          fixedAmount = freeValue ?? 0;
+          customData = {
+            'pricing_model': 'qualifying_gift_v1',
+            if (_isMinimumSpend)
+              'minimum_spend': double.parse(_minimumSpendController.text.trim())
+            else
+              'buy_item_name': _buyItemNameController.text.trim(),
+            if (buyPrice != null) 'buy_item_price': buyPrice,
+            'free_item_name': _freeItemNameController.text.trim(),
+            if (freeValue != null) 'free_item_value': freeValue,
+          };
+        } else {
+          final buyPrice = double.parse(_buyItemPriceController.text);
+          final freeValue = double.parse(_freeItemPriceController.text);
+          itemPrice = buyPrice;
+          fixedAmount = freeValue;
+          customData = {
+            ...?widget.discount.customData,
+            'buy_item_name': _buyItemNameController.text.trim(),
+            'buy_item_price': buyPrice,
+            'free_item_name': _freeItemNameController.text.trim(),
+            'free_item_value': freeValue,
+          };
+        }
       } else if (_selectedType == DiscountType.percentItem) {
         final percentDiscount =
             double.tryParse(_percentDiscountController.text) ?? 0.0;
@@ -4148,8 +4246,11 @@ class _EditDiscountDialogState extends State<EditDiscountDialog> {
         'description': _descriptionController.text.trim(),
         'itemName': _selectedType == DiscountType.billDiscount
             ? 'Bill Discount'
-            : (_selectedType == DiscountType.buyGet
-                  ? '${_buyItemNameController.text.trim()} + ${_freeItemNameController.text.trim()}'
+            : (_selectedType == DiscountType.percentItem &&
+                    _itemNameController.text.trim().isEmpty
+                  ? 'Selected item'
+                  : _selectedType == DiscountType.buyGet
+                  ? '${_isMinimumSpend ? 'Purchase' : _buyItemNameController.text.trim()} + ${_freeItemNameController.text.trim()}'
                   : _itemNameController.text.trim()),
         'itemPrice': itemPrice,
         'percentage': percentage,

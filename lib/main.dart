@@ -98,6 +98,7 @@ class _LocalLekkerAppState extends State<LocalLekkerApp>
   final logger = Logger();
   StreamSubscription<String?>? _deepLinkSubscription;
   final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+  bool _openingSignupOtp = false;
 
   @override
   void initState() {
@@ -159,8 +160,53 @@ class _LocalLekkerAppState extends State<LocalLekkerApp>
         }
       } else if (link == 'signup_completion') {
         _handleSignupCompletionLink();
+      } else if (link == 'signup_otp') {
+        _openSignupForOtp();
+      } else if (link == 'signup_otp_invalid') {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final context = navigatorKey.currentContext;
+          if (!mounted || context == null) return;
+          showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Invalid verification link'),
+              content: const Text(
+                'Return to signup and enter the latest code from your email, '
+                'or request a new code.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('OK'),
+                ),
+              ],
+            ),
+          );
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
       }
     });
+    if (DeepLinkService().pendingSignupOtp != null) {
+      _openSignupForOtp();
+    }
+  }
+
+  void _openSignupForOtp() {
+    final service = DeepLinkService();
+    if (service.signupPageOpen || _openingSignupOtp) return;
+    _openingSignupOtp = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openingSignupOtp = false;
+      if (!mounted ||
+          service.signupPageOpen ||
+          service.pendingSignupOtp == null) {
+        return;
+      }
+      navigatorKey.currentState?.push(
+        MaterialPageRoute(builder: (_) => const MembersSignupPage()),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void _handleSignupCompletionLink() {

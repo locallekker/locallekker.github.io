@@ -90,4 +90,53 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('95.00'), findsOneWidget);
   });
+
+  testWidgets('editing a fractional percentage preserves it when reviewed', (
+    tester,
+  ) async {
+    final existing = Discount(
+      id: 'deal-id',
+      trustedPartnerId: 'partner-id',
+      name: 'Food discount',
+      description: '',
+      itemName: 'Food',
+      itemPrice: 0,
+      percentage: 10.55,
+      dealType: RestaurantDealType.foodPercent.key,
+      customData: {'percentage': 10.55},
+      isActive: true,
+      createdAt: DateTime.utc(2026),
+      updatedAt: DateTime.utc(2026),
+    );
+    Map<String, dynamic>? result;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (context) => TextButton(
+          onPressed: () async {
+            result = await showDialog<Map<String, dynamic>>(
+              context: context,
+              builder: (_) => RestaurantDealDialog(
+                trustedPartnerId: 'partner-id',
+                existing: existing,
+                reviewMode: true,
+              ),
+            );
+          },
+          child: const Text('Open'),
+        )),
+      ),
+    ));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('10.55'), findsOneWidget);
+    final percentageField = find.widgetWithText(TextField, '% off food');
+    await tester.enterText(percentageField, '12.75');
+    await tester.pumpAndSettle();
+    final save = find.text('Save');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(result?['percentage'], 12.75);
+    expect((result?['custom_data'] as Map)['percentage'], 12.75);
+  });
 }

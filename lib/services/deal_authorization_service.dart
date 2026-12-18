@@ -2,6 +2,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 import '../models/deal_authorization.dart';
+import '../models/discount.dart';
 import '../core/utils/display_name_helpers.dart';
 import 'discount_service.dart';
 import 'notification_service.dart';
@@ -21,7 +22,7 @@ class DealAuthorizationService {
     required String memberId,
     required String discountId,
     required String paymentMethod,
-    required double amount,
+    required double? amount,
     int? quantity,
     double? memberEnteredPrice,
     double? appliedDiscountAmount,
@@ -71,7 +72,7 @@ class DealAuthorizationService {
       final discountResponse = await _supabase
           .from('trusted_partner_discounts')
           .select(
-            'id, name, trusted_partner_id, business_id, is_once_off, deal_type, custom_data, requires_manual_price, percentage, fixed_amount, item_price, item_name',
+            'id, name, trusted_partner_id, business_id, is_once_off, deal_type, custom_data, requires_manual_price, percentage, fixed_amount, item_price, item_name, terms_revision',
           )
           .eq('id', discountId)
           .single();
@@ -126,7 +127,31 @@ class DealAuthorizationService {
       }
 
       // Create the deal authorization
-      final dealAuth = await _discountService.createDealAuthorization(
+      final DealAuthorization dealAuth;
+      if (Discount.fromJson(discountResponse).requiresPartnerPrice) {
+        if (amount != null || memberEnteredPrice != null ||
+            appliedDiscountAmount != null || quantity == null) {
+          throw Exception('The partner must confirm the price for this deal.');
+        }
+        final response = await _supabase.rpc(
+          'request_partner_priced_deal',
+          params: {
+            'p_discount_id': discountId,
+            'p_payment_method': paymentMethod,
+            'p_quantity': quantity,
+            'p_terms_revision': dealSnapshot?['terms_revision'],
+            'p_notes': notes,
+          },
+        );
+        if (response is! Map) {
+          throw const FormatException('The deal request returned an invalid result.');
+        }
+        dealAuth = DealAuthorization.fromJson(Map<String, dynamic>.from(response));
+      } else {
+        if (amount == null) {
+          throw Exception('This deal needs a confirmed price.');
+        }
+        dealAuth = await _discountService.createDealAuthorization(
         memberId: memberId,
         discountId: discountId,
         trustedPartnerUserId: trustedPartnerUserId,
@@ -140,7 +165,8 @@ class DealAuthorizationService {
         dealSnapshot: dealSnapshot ?? discountResponse,
         notes: notes,
         billData: billData,
-      );
+        );
+      }
 
       // Get member details for notification + TP email
       final memberResponse = await _supabase
@@ -210,13 +236,21 @@ class DealAuthorizationService {
   Future<void> approveDealAuthorization({
     required String dealId,
     required String trustedPartnerId,
+    double? partnerUnitPrice,
   }) async {
     try {
       // Update deal status to approved - this is the critical operation
-      await _discountService.updateDealAuthorizationStatus(
-        dealId: dealId,
-        status: 'approved',
-      );
+      if (partnerUnitPrice != null) {
+        await _supabase.rpc('approve_partner_priced_deal', params: {
+          'p_authorization_id': dealId,
+          'p_unit_price': partnerUnitPrice,
+        });
+      } else {
+        await _discountService.updateDealAuthorizationStatus(
+          dealId: dealId,
+          status: 'approved',
+        );
+      }
     } catch (e) {
       _logger.e('Failed to update deal status to approved: $e');
       throw Exception('Failed to approve deal authorization: $e');
