@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "com.locallekker.app",
       "sha256_cert_fingerprints": [
-        "23:DA:4C:B8:8D:AA:1E:FA:B8:98:FA:D9:0C:64:39:B2:2F:52:D8:F8:9F:FF:C2:68:81:6C:49:79:67:49:DE:FC"
+        "23:DA:4C:B8:8D:AA:1E:FA:B8:98:FA:D9:0C:64:39:B2:2F:52:D8:F8:9F:FF:C2:68:81:6C:49:79:67:49:DE:FC",
+        "6B:E5:73:07:18:64:EC:63:FF:24:F6:72:C1:68:D0:1E:4B:9D:EF:09:F8:F4:A2:27:0A:DB:4C:96:33:70:B4:31"
       ]
     }
   }
