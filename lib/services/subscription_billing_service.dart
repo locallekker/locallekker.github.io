@@ -29,6 +29,19 @@ class SubscriptionBillingService {
 
   final Logger _logger = Logger();
 
+  static const _billingMigrationPrefix = 'billing_migration_required:';
+  static const _billingMigrationMessage =
+      'This email already has a Local Lekker membership with our payment '
+      'provider, so we can\'t take another payment yet. Please contact '
+      'support@locallekker.co.za and we will link it to your account.';
+
+  String _friendlyFunctionError(String raw) {
+    if (raw.trim().startsWith(_billingMigrationPrefix)) {
+      return _billingMigrationMessage;
+    }
+    return raw;
+  }
+
   String? _readFunctionError(dynamic details) {
     if (details is Map) {
       for (final key in ['error', 'message', 'msg']) {
@@ -101,9 +114,11 @@ class SubscriptionBillingService {
       return result;
     } on FunctionException catch (error) {
       _logger.e('Membership billing request failed', error: error);
+      final detail = _readFunctionError(error.details);
       throw Exception(
-        _readFunctionError(error.details) ??
-            'Membership payment could not be confirmed (billing service HTTP ${error.status}). Please contact support before retrying.',
+        detail != null
+            ? _friendlyFunctionError(detail)
+            : 'Membership payment could not be confirmed (billing service HTTP ${error.status}). Please contact support before retrying.',
       );
     } catch (error) {
       _logger.e('Membership billing request failed', error: error);

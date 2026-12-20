@@ -207,6 +207,28 @@ void main() {
     );
   });
 
+  test('provider migration blocks surface a member-facing message', () async {
+    billingErrorStatus = 409;
+    billingErrorBody = {
+      'error':
+          'billing_migration_required: A provider-managed subscription must be resolved first',
+    };
+
+    await expectLater(
+      SubscriptionBillingService().request(action: 'checkout'),
+      throwsA(
+        isA<Exception>().having(
+          (error) => error.toString(),
+          'message',
+          allOf(
+            contains('support@locallekker.co.za'),
+            isNot(contains('billing_migration_required')),
+          ),
+        ),
+      ),
+    );
+  });
+
   test(
     'callback activation verifies the ledger and never writes subscription or QR tables',
     () async {
