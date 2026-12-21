@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:async';
 import '../../services/supabase_service.dart';
 import '../../services/deep_link_service.dart';
-import '../../services/discount_service.dart';
 import '../../services/navigation_service.dart';
 import '../../services/promotion_campaign_service.dart';
 import '../../services/referral_service.dart';
@@ -72,12 +72,11 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
   // Store reference to ScaffoldMessenger to avoid context issues
   late ScaffoldMessengerState _scaffoldMessenger;
 
-  List<String> _provinces = [];
-  Map<String, List<String>> _activeCitiesByProvince = {};
+  // Every province and city is offered at signup; the searchable pickers make
+  // the long lists quick to navigate by typing.
+  late final List<String> _provinces = _citiesByProvince.keys.toList()..sort();
   List<String> get _availableCities =>
-      _activeCitiesByProvince[_selectedProvince] ?? const <String>[];
-  bool _loadingProvinces = true;
-  String? _provinceLoadError;
+      _citiesByProvince[_selectedProvince] ?? const <String>[];
 
   final Map<String, List<String>> _citiesByProvince = {
     'Eastern Cape': [
@@ -252,8 +251,6 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
         password == confirmPassword &&
         name.isNotEmpty &&
         surname.isNotEmpty &&
-        !_loadingProvinces &&
-        _provinceLoadError == null &&
         _provinces.contains(_selectedProvince) &&
         _availableCities.contains(_selectedCity) &&
         contact.isNotEmpty;
@@ -269,7 +266,6 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
   @override
   void initState() {
     super.initState();
-    _loadProvinces();
     final links = DeepLinkService();
     links.signupPageOpen = true;
     _signupOtpSubscription = links.signupOtpStream.listen(_onSignupOtpLink);
@@ -283,49 +279,6 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
       });
     }
     _prefillReferralCode();
-  }
-
-  Future<void> _loadProvinces() async {
-    setState(() {
-      _loadingProvinces = true;
-      _provinceLoadError = null;
-    });
-    try {
-      final cities = await DiscountService().getAvailableCities(
-        activeDealsOnly: true,
-        rethrowErrors: true,
-      );
-      final activeCities = cities.map((city) => city.trim().toLowerCase()).toSet();
-      final citiesByProvince = <String, List<String>>{};
-      for (final entry in _citiesByProvince.entries) {
-        final matchingCities = entry.value
-            .where((city) => activeCities.contains(city.toLowerCase()))
-            .toList();
-        if (matchingCities.isNotEmpty) {
-          citiesByProvince[entry.key] = matchingCities;
-        }
-      }
-      final provinces = citiesByProvince.keys.toList()..sort();
-      if (!mounted) return;
-      setState(() {
-        _activeCitiesByProvince = citiesByProvince;
-        _provinces = provinces;
-        _loadingProvinces = false;
-        if (!_provinces.contains(_selectedProvince)) {
-          _selectedProvince = null;
-        }
-        if (!_availableCities.contains(_selectedCity)) {
-          _selectedCity = null;
-        }
-      });
-    } catch (error) {
-      _logger.e('Failed to load signup provinces: $error');
-      if (!mounted) return;
-      setState(() {
-        _loadingProvinces = false;
-        _provinceLoadError = 'Could not load provinces with deals. Please retry.';
-      });
-    }
   }
 
   void _onSignupOtpLink(SignupOtpLink link) {
@@ -549,58 +502,38 @@ class _MembersSignupPageState extends State<MembersSignupPage> {
                     : null,
               ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
+                label: 'Province',
+                options: _provinces,
                 value: _selectedProvince,
-                decoration: InputDecoration(
-                  labelText: 'Province',
-                  helperText: _loadingProvinces
-                      ? 'Loading provinces with deals...'
-                      : _provinceLoadError == null && _provinces.isEmpty
-                      ? 'No provinces with active deals are available yet.'
-                      : null,
-                  errorText: _provinceLoadError,
-                ),
-                items: _provinces.map((province) {
-                  return DropdownMenuItem(
-                    value: province,
-                    child: Text(province),
-                  );
-                }).toList(),
-                onChanged: _loadingProvinces || _provinceLoadError != null
-                    ? null
-                    : (value) {
+                searchHint: 'Type to search provinces',
+                onChanged: (value) {
                   setState(() {
                     _selectedProvince = value;
                     _selectedCity = null;
                   });
                 },
                 validator: (value) => !_provinces.contains(value)
-                    ? 'Please select a province with deals'
+                    ? 'Please select your province'
                     : null,
               ),
-              if (_provinceLoadError != null)
-                TextButton(
-                  onPressed: _loadProvinces,
-                  child: const Text('Retry loading provinces'),
-                ),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
                 key: ValueKey('city:$_selectedProvince'),
+                label: 'City',
+                options: _availableCities,
                 value: _selectedCity,
-                decoration: const InputDecoration(labelText: 'City'),
-                items: _availableCities.map((city) {
-                  return DropdownMenuItem(value: city, child: Text(city));
-                }).toList(),
-                onChanged: _loadingProvinces ||
-                        _provinceLoadError != null ||
-                        _availableCities.isEmpty
-                    ? null
-                    : (value) {
-                        setState(() {
-                          _selectedCity = value;
-                        });
-                      },
+                enabled: _availableCities.isNotEmpty,
+                helperText: _selectedProvince == null
+                    ? 'Select a province first'
+                    : null,
+                searchHint: 'Type to search cities',
+                onChanged: (value) {
+                  setState(() {
+                    _selectedCity = value;
+                  });
+                },
                 validator: (value) => !_availableCities.contains(value)
-                    ? 'Please select a city with deals'
+                    ? 'Please select your city'
                     : null,
               ),
               TextFormField(

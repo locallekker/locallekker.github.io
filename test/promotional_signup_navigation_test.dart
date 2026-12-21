@@ -15,6 +15,7 @@ import 'package:local_lekker/features/payments/payments_feature.dart';
 import 'package:local_lekker/services/navigation_service.dart';
 import 'package:local_lekker/services/deep_link_service.dart';
 import 'package:local_lekker/services/member_activation_service.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -306,6 +307,45 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
+  Finder searchableField(String label) =>
+      find.widgetWithText(SearchableSelectField, label, skipOffstage: false);
+
+  Future<void> selectSearchable(
+    WidgetTester tester,
+    String label,
+    String option, {
+    String? typed,
+  }) async {
+    final field = searchableField(label);
+    await tester.ensureVisible(field);
+    await tester.tap(field);
+    await tester.pumpAndSettle();
+    if (typed != null) {
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(TextField),
+        ),
+        typed,
+      );
+      await tester.pumpAndSettle();
+    }
+    final tile = find.widgetWithText(ListTile, option);
+    await tester.scrollUntilVisible(
+      tile,
+      80,
+      scrollable: find.descendant(
+        of: find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.byType(ListView),
+        ),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> completeSignupForm(WidgetTester tester) async {
     await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
     for (final entry in {
@@ -330,20 +370,7 @@ void main() {
       'Province': 'Gauteng',
       'City': 'Johannesburg',
     }.entries) {
-      final field = find.widgetWithText(
-        DropdownButtonFormField<String>,
-        entry.key,
-      );
-      await tester.ensureVisible(field);
-      tester
-          .widget<DropdownButton<String>>(
-            find.descendant(
-              of: field,
-              matching: find.byType(DropdownButton<String>),
-            ),
-          )
-          .onChanged!(entry.value);
-      await tester.pump();
+      await selectSearchable(tester, entry.key, entry.value);
     }
     FocusManager.instance.primaryFocus?.unfocus();
     final terms = find.widgetWithText(
@@ -383,108 +410,60 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  List<String> signupProvinces(WidgetTester tester) {
-    final field = find.widgetWithText(DropdownButtonFormField<String>, 'Province');
-    final dropdown = tester.widget<DropdownButton<String>>(
-      find.descendant(of: field, matching: find.byType(DropdownButton<String>)),
-    );
-    return dropdown.items!.map((item) => item.value!).toList();
-  }
-
-  DropdownButton<String> signupDropdown(WidgetTester tester, String label) {
-    final field = find.widgetWithText(DropdownButtonFormField<String>, label);
-    return tester.widget<DropdownButton<String>>(
-      find.descendant(of: field, matching: find.byType(DropdownButton<String>)),
-    );
-  }
-
-  testWidgets('signup cities only include active deals in the selected province', (
+  testWidgets('signup offers every province and city with type-to-search pickers', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(800, 1800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    dealCities = [' johannesburg ', 'JOHANNESBURG', '', 'Unknown town'];
-    partnerCities = ['Cape Town', 'Cape Town', ' pretoria '];
-    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
-    await tester.pumpAndSettle();
-    expect(signupDropdown(tester, 'City').items, isEmpty);
-    expect(signupDropdown(tester, 'City').onChanged, isNull);
-
-    signupDropdown(tester, 'Province').onChanged!('Gauteng');
-    await tester.pump();
-    expect(
-      signupDropdown(tester, 'City').items!.map((item) => item.value),
-      ['Johannesburg', 'Pretoria'],
-    );
-    signupDropdown(tester, 'City').onChanged!('Johannesburg');
-    await tester.pump();
-
-    signupDropdown(tester, 'Province').onChanged!('Western Cape');
-    await tester.pump();
-    expect(
-      signupDropdown(tester, 'City').items!.map((item) => item.value),
-      ['Cape Town'],
-    );
-    expect(signupDropdown(tester, 'City').value, isNull);
-    await closePage(tester);
-  });
-
-  testWidgets('signup lists only provinces represented by active deal cities', (
-    tester,
-  ) async {
-    dealCities = [' johannesburg ', 'JOHANNESBURG', '', 'Unknown town'];
-    partnerCities = ['Cape Town', 'Cape Town'];
-    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
-    await tester.pumpAndSettle();
-    expect(signupProvinces(tester), ['Gauteng', 'Western Cape']);
-    final dealRequest = requests.singleWhere(
-      (r) => r.url.path.endsWith('/trusted_partner_discounts'),
-    );
-    expect(dealRequest.url.queryParameters['is_active'], 'eq.true');
-    expect(
-      requests.any((r) => r.url.path.endsWith('/guest_business_catalogue')),
-      isTrue,
-    );
-    expect(requests.any((r) => r.url.path.endsWith('/businesses')), isFalse);
-    await closePage(tester);
-  });
-
-  testWidgets('signup location failure stays visible and can be retried', (
-    tester,
-  ) async {
-    failSignupLocations = true;
-    await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
-    await tester.pumpAndSettle();
-    expect(signupProvinces(tester), isEmpty);
-    expect(find.text('Retry loading provinces'), findsOneWidget);
-    failSignupLocations = false;
-    await tester.ensureVisible(find.text('Retry loading provinces'));
-    await tester.tap(find.text('Retry loading provinces'));
-    await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-      find.widgetWithText(DropdownButtonFormField<String>, 'Province'),
-      -150,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(signupProvinces(tester), ['Gauteng', 'Western Cape']);
-    await closePage(tester);
-  });
-
-  testWidgets('signup does not offer inactive regions when no deals are loaded', (
-    tester,
-  ) async {
     dealCities = [];
     partnerCities = [];
     await tester.pumpWidget(const MaterialApp(home: MembersSignupPage()));
     await tester.pumpAndSettle();
-    expect(signupProvinces(tester), isEmpty);
     expect(
-      find.text('No provinces with active deals are available yet.'),
-      findsOneWidget,
+      requests.any((r) => r.url.path.endsWith('/trusted_partner_discounts')),
+      isFalse,
+    );
+
+    // City stays disabled until a province is chosen.
+    expect(
+      tester.widget<SearchableSelectField>(searchableField('City')).enabled,
+      isFalse,
+    );
+    expect(
+      tester.widget<SearchableSelectField>(searchableField('Province')).options,
+      containsAll(['Eastern Cape', 'Gauteng', 'Northern Cape', 'Western Cape']),
+    );
+
+    await tester.ensureVisible(searchableField('Province'));
+    await tester.tap(searchableField('Province'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(TextField),
+      ),
+      'nor',
+    );
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Northern Cape'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'North West'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Gauteng'), findsNothing);
+    await tester.tap(find.widgetWithText(ListTile, 'Northern Cape'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: searchableField('Province'), matching: find.text('Northern Cape')), findsOneWidget);
+
+    await selectSearchable(tester, 'City', 'Kimberley', typed: 'kimb');
+    expect(find.descendant(of: searchableField('City'), matching: find.text('Kimberley')), findsOneWidget);
+
+    // Changing province clears the city and offers that province's cities.
+    await selectSearchable(tester, 'Province', 'Gauteng', typed: 'gau');
+    expect(find.descendant(of: searchableField('City'), matching: find.text('Kimberley')), findsNothing);
+    expect(
+      tester.widget<SearchableSelectField>(searchableField('City')).options,
+      containsAll(['Johannesburg', 'Pretoria']),
     );
     await closePage(tester);
   });
-
   testWidgets('signup without marketing selection proceeds without opting in', (
     tester,
   ) async {
