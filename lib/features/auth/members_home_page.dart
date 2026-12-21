@@ -608,8 +608,14 @@ class _MembersHomePageState extends State<MembersHomePage>
     );
   }
 
+  // TEMPORARY (testing): set back to true before the Play Store release.
+  // Disables FLAG_SECURE on the member QR view so testers can take screenshots.
+  static const bool _screenshotProtectionEnabled = false;
+
   Future<void> _enableSecureScreenProtection() async {
-    if (kIsWeb || !(Platform.isAndroid || Platform.isIOS)) {
+    if (!_screenshotProtectionEnabled ||
+        kIsWeb ||
+        !(Platform.isAndroid || Platform.isIOS)) {
       return;
     }
 
