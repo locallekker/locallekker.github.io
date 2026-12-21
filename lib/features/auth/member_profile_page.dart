@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1059,18 +1060,12 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
 
               // Address Information Section
               _buildSectionHeader('Address Information'),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedProvince,
-                decoration: const InputDecoration(
-                  labelText: 'Province',
-                  border: OutlineInputBorder(),
-                ),
-                items: _provinces.map((province) {
-                  return DropdownMenuItem(
-                    value: province,
-                    child: Text(province),
-                  );
-                }).toList(),
+              SearchableSelectField(
+                label: 'Province',
+                options: _provinces,
+                value: _selectedProvince,
+                searchHint: 'Type to search provinces',
+                decoration: const InputDecoration(border: OutlineInputBorder()),
                 onChanged: (value) {
                   setState(() {
                     _selectedProvince = value;
@@ -1081,22 +1076,16 @@ class _MemberProfilePageState extends State<MemberProfilePage> {
                     value == null ? 'Please select your province' : null,
               ),
               const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
                 key: ValueKey(_selectedProvince),
-                initialValue: _selectedCity,
-                decoration: const InputDecoration(
-                  labelText: 'City',
-                  border: OutlineInputBorder(),
-                ),
-                items: (_selectedProvince != null
-                        ? _citiesByProvince[_selectedProvince!] ?? <String>[]
-                        : <String>[])
-                    .map((city) {
-                  return DropdownMenuItem(
-                    value: city,
-                    child: Text(city),
-                  );
-                }).toList(),
+                label: 'City',
+                options: _selectedProvince != null
+                    ? _citiesByProvince[_selectedProvince!] ?? <String>[]
+                    : <String>[],
+                value: _selectedCity,
+                enabled: _selectedProvince != null,
+                searchHint: 'Type to search cities',
+                decoration: const InputDecoration(border: OutlineInputBorder()),
                 onChanged: (value) => setState(() => _selectedCity = value),
                 validator: (value) =>
                     value == null ? 'Please select your city' : null,

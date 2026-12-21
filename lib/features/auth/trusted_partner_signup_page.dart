@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:logger/logger.dart';
 import 'package:image_picker/image_picker.dart';
@@ -251,14 +252,11 @@ class _TrustedPartnerSignupPageState extends State<TrustedPartnerSignupPage> {
         ),
       );
       widgets.add(
-        DropdownButtonFormField<String>(
-          initialValue: addr['province']!.text.isEmpty
-              ? null
-              : addr['province']!.text,
-          decoration: const InputDecoration(labelText: 'Province'),
-          items: _provinces
-              .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-              .toList(),
+        SearchableSelectField(
+          label: 'Province',
+          options: _provinces,
+          value: addr['province']!.text.isEmpty ? null : addr['province']!.text,
+          searchHint: 'Type to search provinces',
           onChanged: (value) {
             setState(() {
               addr['province']!.text = value ?? '';
@@ -270,14 +268,13 @@ class _TrustedPartnerSignupPageState extends State<TrustedPartnerSignupPage> {
         ),
       );
       widgets.add(
-        DropdownButtonFormField<String>(
+        SearchableSelectField(
           key: ValueKey('additional_city_${i}_${addr['province']!.text}'),
-          initialValue: addr['city']!.text.isEmpty ? null : addr['city']!.text,
-          decoration: const InputDecoration(labelText: 'City'),
-          items:
-              (_citiesByProvince[addr['province']!.text] ?? const <String>[])
-                  .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                  .toList(),
+          label: 'City',
+          options: _citiesByProvince[addr['province']!.text] ?? const <String>[],
+          value: addr['city']!.text.isEmpty ? null : addr['city']!.text,
+          enabled: addr['province']!.text.isNotEmpty,
+          searchHint: 'Type to search cities',
           onChanged: (value) =>
               setState(() => addr['city']!.text = value ?? ''),
           validator: (value) => value == null ? 'Please select a city' : null,
@@ -468,17 +465,11 @@ class _TrustedPartnerSignupPageState extends State<TrustedPartnerSignupPage> {
                   labelText: 'Suburb (optional)',
                 ),
               ),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
+                label: 'Province (optional)',
+                options: _provinces,
                 value: _selectedProvince,
-                decoration: const InputDecoration(
-                  labelText: 'Province (optional)',
-                ),
-                items: _provinces.map((province) {
-                  return DropdownMenuItem(
-                    value: province,
-                    child: Text(province),
-                  );
-                }).toList(),
+                searchHint: 'Type to search provinces',
                 onChanged: (value) {
                   setState(() {
                     _selectedProvince = value;
@@ -486,21 +477,15 @@ class _TrustedPartnerSignupPageState extends State<TrustedPartnerSignupPage> {
                   });
                 },
               ),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
                 key: ValueKey(_selectedProvince),
+                label: 'City (optional)',
+                options: _selectedProvince != null
+                    ? _citiesByProvince[_selectedProvince!] ?? []
+                    : <String>[],
                 value: _selectedCity,
-                decoration: const InputDecoration(labelText: 'City (optional)'),
-                items:
-                    (_selectedProvince != null
-                            ? _citiesByProvince[_selectedProvince!] ?? []
-                            : <String>[])
-                        .map((city) {
-                          return DropdownMenuItem(
-                            value: city,
-                            child: Text(city),
-                          );
-                        })
-                        .toList(),
+                enabled: _selectedProvince != null,
+                searchHint: 'Type to search cities',
                 onChanged: (value) => setState(() => _selectedCity = value),
               ),
               const SizedBox(height: 16),

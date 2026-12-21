@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -551,13 +552,12 @@ class _AdminEditPartnerScreenState extends State<AdminEditPartnerScreen> {
                 },
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
+                label: 'Province',
+                options: _provinces,
                 value: _selectedProvince,
-                decoration:
-                    _inputDecoration('Province', Icons.map_outlined),
-                items: _provinces
-                    .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                    .toList(),
+                searchHint: 'Type to search provinces',
+                decoration: _inputDecoration('Province', Icons.map_outlined),
                 onChanged: (v) {
                   setState(() {
                     _selectedProvince = v;
@@ -567,16 +567,17 @@ class _AdminEditPartnerScreenState extends State<AdminEditPartnerScreen> {
                 validator: (v) => v == null ? 'Please select a province' : null,
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
                 key: ValueKey(_selectedProvince),
+                label: 'City',
+                options: _selectedProvince != null
+                    ? _citiesByProvince[_selectedProvince!] ?? <String>[]
+                    : <String>[],
                 value: _selectedCity,
+                enabled: _selectedProvince != null,
+                searchHint: 'Type to search cities',
                 decoration:
                     _inputDecoration('City', Icons.location_city_outlined),
-                items: (_selectedProvince != null
-                        ? _citiesByProvince[_selectedProvince!] ?? <String>[]
-                        : <String>[])
-                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                    .toList(),
                 onChanged: (v) => setState(() => _selectedCity = v),
                 validator: (v) => v == null ? 'Please select a city' : null,
               ),

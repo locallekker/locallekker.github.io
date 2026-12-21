@@ -14,6 +14,7 @@ class SearchableSelectField extends FormField<String> {
     this.searchHint = 'Type to search',
     this.emptyText = 'No matches',
     String? helperText,
+    this.decoration,
     super.validator,
     super.autovalidateMode,
   }) : super(
@@ -33,6 +34,10 @@ class SearchableSelectField extends FormField<String> {
   final ValueChanged<String?>? onChanged;
   final String searchHint;
   final String emptyText;
+
+  /// Optional base decoration (border, prefix icon, fill) matching the host
+  /// form; label, helper, error and the dropdown arrow are applied on top.
+  final InputDecoration? decoration;
 
   @override
   FormFieldState<String> createState() => _SearchableSelectFieldState();
@@ -104,15 +109,16 @@ class _SearchableSelectView extends StatelessWidget {
     final enabled = state.widget.enabled;
     final value = state.value;
     final theme = Theme.of(context);
+    final base = state.widget.decoration ?? const InputDecoration();
     return InkWell(
       onTap: enabled ? () => state.pick(context) : null,
       child: InputDecorator(
-        decoration: InputDecoration(
+        decoration: base.copyWith(
           labelText: label,
           helperText: helperText,
           errorText: state.errorText,
           enabled: enabled,
-          suffixIcon: const Icon(Icons.arrow_drop_down),
+          suffixIcon: base.suffixIcon ?? const Icon(Icons.arrow_drop_down),
         ),
         isEmpty: value == null,
         child: value == null

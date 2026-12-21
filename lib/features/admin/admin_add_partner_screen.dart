@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:local_lekker/widgets/searchable_select_field.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
 import 'package:logger/logger.dart';
 import '../../core/constants/deal_categories.dart';
@@ -360,12 +361,12 @@ class _AdminAddPartnerScreenState extends State<AdminAddPartnerScreen> {
                 },
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
+                label: 'Province',
+                options: _provinces,
                 value: _selectedProvince,
+                searchHint: 'Type to search provinces',
                 decoration: _inputDecoration('Province', Icons.map_outlined),
-                items: _provinces
-                    .map((p) => DropdownMenuItem(value: p, child: Text(p)))
-                    .toList(),
                 onChanged: (v) {
                   setState(() {
                     _selectedProvince = v;
@@ -375,15 +376,16 @@ class _AdminAddPartnerScreenState extends State<AdminAddPartnerScreen> {
                 validator: (v) => v == null ? 'Please select a province' : null,
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
+              SearchableSelectField(
                 key: ValueKey(_selectedProvince),
+                label: 'City',
+                options: _selectedProvince != null
+                    ? _citiesByProvince[_selectedProvince!] ?? <String>[]
+                    : <String>[],
                 value: _selectedCity,
+                enabled: _selectedProvince != null,
+                searchHint: 'Type to search cities',
                 decoration: _inputDecoration('City', Icons.location_city_outlined),
-                items: (_selectedProvince != null
-                        ? _citiesByProvince[_selectedProvince!] ?? <String>[]
-                        : <String>[])
-                    .map((c) => DropdownMenuItem(value: c, child: Text(c)))
-                    .toList(),
                 onChanged: (v) => setState(() => _selectedCity = v),
                 validator: (v) => v == null ? 'Please select a city' : null,
               ),
