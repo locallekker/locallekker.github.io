@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../widgets/activate_membership_banner.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
@@ -735,6 +736,11 @@ class _DealSelectionPageState extends State<DealSelectionPage> {
       ),
       body: Column(
         children: [
+          if (!widget.isAdminMode)
+            const ActivateMembershipBanner(
+              compact: true,
+              margin: EdgeInsets.fromLTRB(16, 12, 16, 0),
+            ),
           // Search section
           Padding(
             padding: const EdgeInsets.all(16),

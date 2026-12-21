@@ -22,6 +22,7 @@ void main() {
   Completer<void>? countsGate;
   bool failCategory = false;
   bool emptyCategories = false;
+  bool memberHasActiveSubscription = true;
   const categories = [
     kFreshLocalCategory,
     kLocalSipsCategory,
@@ -119,6 +120,17 @@ void main() {
             'province': 'Gauteng',
             'is_tp_member': false,
           };
+        } else if (request.url.path.endsWith('/subscriptions')) {
+          body = memberHasActiveSubscription
+              ? [
+                  {
+                    'status': 'active',
+                    'current_period_end': DateTime.now()
+                        .add(const Duration(days: 20))
+                        .toIso8601String(),
+                  },
+                ]
+              : <Object>[];
         } else if (request.url.path.endsWith('/trusted_partner_discounts')) {
           body = emptyCategories && isCategoryQuery ? <Object>[] : deals;
         } else if (request.url.path.endsWith('/guest_business_catalogue') ||
@@ -145,6 +157,7 @@ void main() {
     countsGate = null;
     failCategory = false;
     emptyCategories = false;
+    memberHasActiveSubscription = true;
     SharedPreferences.setMockInitialValues({
       'selected_province': 'Gauteng',
       'selected_city': 'Johannesburg',
@@ -446,6 +459,39 @@ void main() {
         expect(find.text(label).hitTestable(), findsOneWidget);
       }
       expect(find.text('Johannesburg').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+      await tester.runAsync(
+        () => Supabase.instance.client.auth.signOut(scope: SignOutScope.local),
+      );
+    });
+
+    testWidgets('unpaid member sees activation reminder beside QR at $size', (
+      tester,
+    ) async {
+      memberHasActiveSubscription = false;
+      await Supabase.instance.client.auth.signInWithPassword(
+        email: 'member@example.test',
+        password: 'fixture',
+      );
+      await openHome(tester, width: size.width, height: size.height);
+      await tester.pumpAndSettle();
+      final homeScroll = tester.widget<SingleChildScrollView>(
+        find.byType(SingleChildScrollView).first,
+      );
+      // The reminder takes the stats slot, so the dashboard still fits.
+      expect(homeScroll.controller!.position.maxScrollExtent, 0);
+      expect(find.byTooltip('Your QR Code').hitTestable(), findsOneWidget);
+      expect(
+        find.text('Activate your membership').hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Complete subscription to activate').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.text('Saved'), findsNothing);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
       await tester.pump();

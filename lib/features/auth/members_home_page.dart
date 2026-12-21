@@ -42,6 +42,7 @@ import '../../widgets/age_verification_dialog.dart';
 import '../../widgets/member_category_banner_row.dart';
 import 'welcome_page.dart';
 import '../../widgets/guest_sign_in_banner.dart';
+import '../../widgets/activate_membership_banner.dart';
 import '../../widgets/loading_screen.dart';
 import '../../widgets/featured_deals_banner.dart';
 
@@ -2031,6 +2032,15 @@ class _MembersHomePageState extends State<MembersHomePage>
               // ── Hero ────────────────────────────────────────────────────
               hero,
 
+              if (!_isGuest)
+                ActivateMembershipBanner(
+                  key: ValueKey(
+                    'activate:${_subscriptionStatus?['subscription_status']}:$_isSubscriptionExpired',
+                  ),
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  onReturn: _loadUserData,
+                ),
+
                 const Padding(
                   padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
                   child: FeaturedDealsBanner(),
@@ -2391,12 +2401,20 @@ class _MembersHomePageState extends State<MembersHomePage>
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: _buildHeroStatsPanel(
-                          totalSaved: totalSaved,
-                          totalTips: totalTips,
-                          totalInAppPayments: totalInAppPayments,
-                          totalPosPayments: totalPosPayments,
+                        child: ActivateMembershipBanner(
+                          key: ValueKey(
+                            'activate-hero:${_subscriptionStatus?['subscription_status']}:$_isSubscriptionExpired',
+                          ),
                           compact: true,
+                          onDark: true,
+                          onReturn: _loadUserData,
+                          fallback: _buildHeroStatsPanel(
+                            totalSaved: totalSaved,
+                            totalTips: totalTips,
+                            totalInAppPayments: totalInAppPayments,
+                            totalPosPayments: totalPosPayments,
+                            compact: true,
+                          ),
                         ),
                       ),
                     ],

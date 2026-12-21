@@ -10,6 +10,9 @@ import '../features/payments/payments_feature.dart';
 import 'guest_analytics_service.dart';
 import 'supabase_service.dart';
 
+/// Reminder shown to signed-in members whose membership is not live.
+enum MembershipPromptKind { activate, renew }
+
 /// Gatekeeper for the "browse free, pay to save" member model.
 ///
 /// Guests and members can browse deals without a subscription. Requesting a
@@ -96,6 +99,7 @@ class MemberActivationService {
   Future<void> startActivation(
     BuildContext context, {
     double? potentialSavings,
+    bool isReactivation = false,
   }) async {
     if (!await ensureTermsAccepted(context)) return;
     if (!context.mounted) return;
@@ -104,10 +108,43 @@ class MemberActivationService {
         builder: (_) => PaymentRequiredScreen(
           allowSkip: true,
           popOnSkip: true,
+          isReactivation: isReactivation,
           potentialSavings: potentialSavings,
         ),
       ),
     );
+  }
+
+  /// Which membership reminder (if any) a signed-in member should see.
+  /// Returns null for TP members, active subscribers, guests, or on error so
+  /// the reminder fails quiet rather than nagging a paid member.
+  Future<MembershipPromptKind?> membershipPromptFor(String userId) async {
+    final client = SupabaseService.instance.client;
+    try {
+      final profile = await client
+          .from('profiles')
+          .select('is_tp_member')
+          .eq('id', userId)
+          .maybeSingle();
+      if (profile?['is_tp_member'] == true) return null;
+
+      final rows = await client
+          .from('subscriptions')
+          .select('status, current_period_end')
+          .eq('user_id', userId)
+          .order('current_period_end', ascending: false)
+          .limit(1);
+      if (rows.isEmpty) return MembershipPromptKind.activate;
+
+      final row = rows.first;
+      final periodEnd = DateTime.tryParse(row['current_period_end'] as String? ?? '');
+      final active = row['status'] == 'active' &&
+          (periodEnd == null || periodEnd.isAfter(DateTime.now()));
+      return active ? null : MembershipPromptKind.renew;
+    } catch (e) {
+      _logger.w('MemberActivationService.membershipPromptFor failed: $e');
+      return null;
+    }
   }
 
   /// Shows the member terms (pop-back mode) if not yet accepted. Returns true

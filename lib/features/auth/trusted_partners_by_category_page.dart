@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../widgets/activate_membership_banner.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
 import '../../services/supabase_service.dart';
 import '../../services/cache_service.dart';
@@ -477,6 +478,10 @@ class _TrustedPartnersByCategoryPageState
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const ActivateMembershipBanner(
+                    compact: true,
+                    margin: EdgeInsets.only(bottom: 10),
+                  ),
                   // Search bar
                   TextField(
                     controller: _searchController,
