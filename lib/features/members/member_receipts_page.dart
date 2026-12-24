@@ -141,21 +141,31 @@ class _MemberReceiptsPageState extends State<MemberReceiptsPage> {
   }
 
   Widget _buildDetailRow(String label, String value) {
+    final labelStyle = const TextStyle(
+      fontWeight: FontWeight.bold,
+      color: Colors.grey,
+    );
+    // Long values (emails, receipt numbers) get the full dialog width
+    // instead of being squeezed beside the label.
+    if (value.length > 22) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: labelStyle),
+            const SizedBox(height: 2),
+            SelectableText(value, style: const TextStyle(fontSize: 15)),
+          ],
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.grey,
-              ),
-            ),
-          ),
+          SizedBox(width: 120, child: Text(label, style: labelStyle)),
           Expanded(child: Text(value, style: const TextStyle(fontSize: 16))),
         ],
       ),

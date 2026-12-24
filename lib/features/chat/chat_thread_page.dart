@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:local_lekker/core/theme/app_colors.dart';
 import 'package:local_lekker/widgets/branded_app_bar.dart';
 import 'package:local_lekker/widgets/profile_photo.dart';
 import 'package:logger/logger.dart';
@@ -158,15 +159,21 @@ class _ChatThreadPageState extends State<ChatThreadPage> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               if (isMe)
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  margin: const EdgeInsets.only(right: 6),
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: msg.readBy.isNotEmpty
-                                        ? Colors.green
-                                        : Colors.blue,
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: Tooltip(
+                                    message: msg.readBy.isNotEmpty
+                                        ? 'Read'
+                                        : 'Sent',
+                                    child: Icon(
+                                      msg.readBy.isNotEmpty
+                                          ? Icons.done_all
+                                          : Icons.done,
+                                      size: 14,
+                                      color: msg.readBy.isNotEmpty
+                                          ? AppColors.primaryLight
+                                          : Colors.grey.shade500,
+                                    ),
                                   ),
                                 ),
                               Text(
